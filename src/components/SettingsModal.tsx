@@ -1,4 +1,5 @@
 import React from 'react';
+import { FREE_AI_PRESETS } from '../generator/aiClient';
 import { AppSettings, GCCBridgeStatus } from '../types';
 import { Icon } from './Icon';
 
@@ -24,30 +25,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const updateAI = (patch: Partial<AppSettings['ai']>) =>
     onChange({ ...settings, ai: { ...settings.ai, ...patch } });
 
+  const activePreset =
+    FREE_AI_PRESETS.find((p) => settings.ai.endpoint.includes(new URL(p.endpoint).hostname)) ??
+    FREE_AI_PRESETS[0];
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card clay-surface" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <h2>Settings &amp; Backends</h2>
+      <div className="modal-card clay-panel setup-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header setup-header">
+          <h2>Settings &amp; Free AI Backends</h2>
           <button type="button" className="clay-icon-btn sm" onClick={onClose}>
             <Icon name="close" size={18} />
           </button>
         </div>
 
-        <div className="modal-body">
+        <div className="modal-body setup-body">
           <div className="settings-section">
             <div className="section-title">
               <Icon name="memory" size={17} />
-              <span>GCC + GDB Desktop Backend</span>
+              <span>Native Compilers &amp; Runtime Tracers</span>
             </div>
             <div className={`status-box ${gccStatus.available ? 'ok' : 'offline'}`}>
               <Icon name={gccStatus.available ? 'check_circle' : 'cloud_off'} size={20} filled />
               <div>
-                <strong>{gccStatus.available ? 'Connected — Real GCC Ready' : 'Offline — Built-in C99 Engine'}</strong>
+                <strong>{gccStatus.available ? 'Connected — Real Tracers Ready' : 'Browser Mode — Built-in Engine'}</strong>
                 <div className="muted-sm">
                   {gccStatus.available
-                    ? `${gccStatus.gccVersion || 'gcc'} · ${gccStatus.gdbVersion || 'no gdb'}`
-                    : gccStatus.error || 'Run `npm run bridge` on desktop to enable GCC + GDB.'}
+                    ? `${gccStatus.gccVersion || 'gcc'} · ${gccStatus.gdbVersion || 'no gdb'} · Python settrace & JS inspector`
+                    : gccStatus.error || 'Use the Tauri 2 Desktop App or run `npm start` locally for real GDB/settrace.'}
                 </div>
               </div>
               <button type="button" className="clay-btn sm" onClick={onRecheckGCC}>
@@ -61,11 +66,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 checked={settings.preferGCC}
                 onChange={(e) => onChange({ ...settings, preferGCC: e.target.checked })}
               />
-              <span>Prefer real GCC + GDB when desktop bridge is reachable</span>
+              <span>Prefer real GCC + GDB / Python settrace / Node inspector when available</span>
             </label>
 
             <label className="field-label">
-              Bridge URL (empty uses Vite proxy <code>/api/gcc</code>)
+              Local Bridge URL (optional — empty uses Vite proxy)
               <input
                 type="text"
                 className="text-input"
@@ -79,47 +84,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="settings-section">
             <div className="section-title">
               <Icon name="terminal" size={17} />
-              <span>Program Input (stdin for scanf)</span>
+              <span>Program Input (stdin for scanf / cin / input)</span>
             </div>
             <textarea
               className="text-input area"
               rows={2}
               value={settings.stdin}
               onChange={(e) => onChange({ ...settings, stdin: e.target.value })}
-              placeholder="Space or newline separated numbers, e.g. 5 10"
+              placeholder="Space or newline separated values, e.g. 5 10"
             />
           </div>
 
           <div className="settings-section">
             <div className="section-title">
-              <Icon name="tune" size={17} />
-              <span>Tier 2 — Optional AI Generator (BYOK)</span>
+              <Icon name="auto_awesome" size={17} />
+              <span>Free AI Tutor (Explain Library Calls &amp; Complex Steps)</span>
             </div>
             <p className="muted-sm">
-              Used only when a question isn&apos;t in the Tier 1 offline bank and isn&apos;t raw C code (Tier 3).
-              Keys stay in your browser&apos;s <code>localStorage</code> only.
+              Pick a generous <b>free-tier</b> provider (no credit card required on Gemini / Groq). Keys are
+              stored <b>only in your browser&apos;s localStorage</b> — never sent to our servers.
             </p>
+
+            <div className="ai-preset-grid">
+              {FREE_AI_PRESETS.map((p) => {
+                const selected = activePreset.id === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`ai-preset-card ${selected ? 'active' : ''}`}
+                    onClick={() =>
+                      updateAI({
+                        provider: p.provider,
+                        endpoint: p.endpoint,
+                        model: p.model,
+                      })
+                    }
+                  >
+                    <div className="ai-preset-top">
+                      <strong>{p.label}</strong>
+                      <span className="ai-preset-badge">{p.badge}</span>
+                    </div>
+                    <span className="ai-preset-note">{p.note}</span>
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="field-grid">
-              <label className="field-label">
-                Provider
-                <select
-                  className="text-input"
-                  value={settings.ai.provider}
-                  onChange={(e) =>
-                    updateAI({
-                      provider: e.target.value as AppSettings['ai']['provider'],
-                      endpoint:
-                        e.target.value === 'gemini'
-                          ? 'https://generativelanguage.googleapis.com/v1beta'
-                          : 'https://api.openai.com/v1',
-                      model: e.target.value === 'gemini' ? 'gemini-2.0-flash' : 'gpt-4o-mini',
-                    })
-                  }
-                >
-                  <option value="gemini">Google Gemini</option>
-                  <option value="openai-compatible">OpenAI-compatible</option>
-                </select>
-              </label>
               <label className="field-label">
                 Model
                 <input
@@ -129,25 +141,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => updateAI({ model: e.target.value })}
                 />
               </label>
+              <label className="field-label">
+                API Endpoint
+                <input
+                  type="text"
+                  className="text-input"
+                  value={settings.ai.endpoint}
+                  onChange={(e) => updateAI({ endpoint: e.target.value })}
+                />
+              </label>
             </div>
+
             <label className="field-label">
-              API Endpoint
-              <input
-                type="text"
-                className="text-input"
-                value={settings.ai.endpoint}
-                onChange={(e) => updateAI({ endpoint: e.target.value })}
-              />
-            </label>
-            <label className="field-label">
-              API Key
-              <input
-                type="password"
-                className="text-input"
-                value={settings.ai.apiKey}
-                onChange={(e) => updateAI({ apiKey: e.target.value })}
-                placeholder="Paste your API key (optional)"
-              />
+              API Key ({activePreset.label})
+              <div className="ai-key-row">
+                <input
+                  type="password"
+                  className="text-input"
+                  value={settings.ai.apiKey}
+                  onChange={(e) => updateAI({ apiKey: e.target.value })}
+                  placeholder="Paste your free API key"
+                />
+                <a
+                  href={activePreset.keyUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="clay-btn sm"
+                  style={{ whiteSpace: 'nowrap', textDecoration: 'none' }}
+                >
+                  <Icon name="open_in_new" size={14} /> Get Free Key
+                </a>
+              </div>
             </label>
           </div>
         </div>

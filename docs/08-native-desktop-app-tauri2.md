@@ -37,7 +37,20 @@ Download links live at: **https://github.com/vaibhavvermaseth/cflow-studio/relea
 
 ---
 
-## 4. What Turns CFlow Studio into a Beginner-First "Next VS Code"
+## 4. Real Runtime Tracers & Free AI Tutor (`v0.4.0`)
+
+To handle **any third-party library and any complex program** without trying to emulate thousands of libraries in TypeScript, CFlow Studio now uses **real native runtime tracers**:
+
+- **C / C++ (`gdb --interpreter=mi2`):** Both the local Node bridge and the **Tauri 2 Rust backend** step through real compiled binaries with GDB, recording live variables, call stack frames, and exact line numbers (verified on the **Arena + VTable C program**).
+- **Python (`server/py_tracer.py`, `sys.settrace()`):** Runs real Python with any installed library (`math`, `collections`, `numpy`, `pandas`, etc.), stepping over library internals cleanly and capturing live locals & byte sizes.
+- **JavaScript (`server/js_tracer.mjs`, `node:inspector`):** Runs real V8 JS (`Map`/`Set`, classes, closures) and records live scope variables step by step.
+- **Branching Fallback CFG (`src/engine/fallbackCfg.ts`):** Draws loop-back curves and `F` branch bypass arrows so complex programs always have readable flowcharts and an enabled **Play** button.
+- **Free AI Step Explanations (`src/generator/aiClient.ts`):** One-click free-tier presets (BYOK saved only in `localStorage`):
+  - **Google Gemini (`gemini-2.5-flash`)** — permanent free tier, no credit card, **1M+ context window**.
+  - **Groq Cloud (`llama-3.3-70b-versatile`)** — permanent free tier (~30 RPM, ~1,000 req/day, ultra-fast LPU).
+  - **OpenRouter (`:free` models)** — single key for dozens of free open-source models.
+  - **Cerebras (`llama-3.3-70b`)** — ultra-fast OpenAI-compatible inference.
+  Click the **`AI`** pill beside the step explanation in the bottom dock to explain any unfamiliar library call or complex line in 2 plain-English sentences!
 
 1. **Zero-setup native terminal:** Open the app and type immediately — no Python/Node/`PATH` headaches.
 2. **Real compiler diagnostics + visual flowcharts side by side:** Full GCC/G++/Python/Node/Java accuracy combined with animated learning views.

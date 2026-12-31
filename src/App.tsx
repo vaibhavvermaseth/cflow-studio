@@ -16,6 +16,7 @@ import { ThemeToggle } from './components/ThemeToggle';
 import { TUTORIAL_STEPS, TutorialOverlay } from './components/TutorialOverlay';
 import { buildRealtimePreview, traceC } from './engine';
 import { checkGCCBridge } from './engine/gccClient';
+import { explainStepWithAI } from './generator/aiClient';
 import { getLanguageSpec, LANGUAGES } from './languages/registry';
 import {
   detectLanguageFromName,
@@ -78,7 +79,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   ai: {
     provider: 'gemini',
     endpoint: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.0-flash',
+    model: 'gemini-2.5-flash',
     apiKey: '',
   },
 };
@@ -171,6 +172,8 @@ export const App: React.FC = () => {
   const [stepIdx, setStepIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiNote, setAiNote] = useState<string | null>(null);
 
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareIds, setCompareIds] = useState<[string, string]>(['fibonacci-iterative', 'fibonacci-recursive']);
@@ -649,6 +652,32 @@ export const App: React.FC = () => {
 
   const activeStep = trace?.steps[Math.min(stepIdx, Math.max(0, totalSteps - 1))] ?? null;
 
+  const handleExplainStep = async () => {
+    if (!activeStep) return;
+    if (!settings.ai.apiKey.trim()) {
+      setAiNote(null);
+      setSettingsOpen(true);
+      setNotice('Paste a free Gemini or Groq API key in Settings to use AI Explain.');
+      return;
+    }
+    setAiLoading(true);
+    setAiNote(null);
+    try {
+      const lines = code.split('\n');
+      const lineText = (lines[activeStep.line - 1] ?? '').trim();
+      const topFrame = activeStep.stack[activeStep.stack.length - 1];
+      const varsSummary = topFrame
+        ? topFrame.variables.slice(0, 10).map((v) => `${v.name}=${v.value}`).join(', ')
+        : '';
+      const reply = await explainStepWithAI(language, activeStep.line, lineText, varsSummary, code, settings.ai);
+      setAiNote(reply);
+    } catch (err) {
+      setAiNote(err instanceof Error ? err.message : 'AI request failed');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   const visiblePanels: PanelId[] = terminalOpen ? ['code', 'flowchart', 'terminal'] : ['code', 'flowchart'];
   const panelsIn = (z: DockZone) => visiblePanels.filter((p) => layout.zones[p] === z);
 
@@ -957,6 +986,9 @@ export const App: React.FC = () => {
               onSeek={(idx) => { setIsPlaying(false); setStepIdx(idx); }}
               onSpeedChange={setSpeed}
               onOpenBigO={() => { setInsightTab('bigo'); setRightOpen(true); }}
+              onExplainStep={handleExplainStep}
+              aiLoading={aiLoading}
+              aiNote={aiNote}
             />
           </div>
         </div>

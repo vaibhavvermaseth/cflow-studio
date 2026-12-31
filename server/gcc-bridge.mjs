@@ -10,6 +10,8 @@ import { WebSocketServer } from 'ws';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PTY_HELPER = path.join(__dirname, 'pty_helper.py');
+const PY_TRACER = path.join(__dirname, 'py_tracer.py');
+const JS_TRACER = path.join(__dirname, 'js_tracer.mjs');
 const IS_WIN = process.platform === 'win32';
 const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.CFLOW_GCC_PORT || 4321);
@@ -295,7 +297,7 @@ function runGdbMITrace(binPath, srcBaseName, stdinPath, maxSteps = 180) {
       let st = await stopMain;
       if (st.exited) return finish(false);
 
-      const maxLoop = Math.min(maxSteps, 180);
+      const maxLoop = Math.min(maxSteps, 260);
       for (let i = 0; i < maxLoop; i++) {
         if (finished || stoppedProgram) break;
         const inUserFile = (st.file || '').endsWith(srcBaseName);
@@ -490,13 +492,36 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      // --- Python ---
+      // --- Python (real sys.settrace runtime tracer — supports ALL installed libraries!) ---
       if (language === 'python') {
         if (!info.pythonVersion) return sendJson(res, 503, { ok: false, error: 'python not available' });
         const srcPath = path.join(tmpDir, 'prog.py');
         fs.writeFileSync(srcPath, code, 'utf8');
-        const pyArgs = detectedPythonCmd === 'py' ? ['-3', srcPath] : [srcPath];
-        const direct = await runDirect(detectedPythonCmd, pyArgs, stdinText, tmpDir, 3000);
+        const pyArgs = detectedPythonCmd === 'py' ? ['-3', PY_TRACER, srcPath] : [PY_TRACER, srcPath];
+        const direct = await runDirect(detectedPythonCmd, pyArgs, stdinText, tmpDir, 5000);
+        const marker = '__CFLOW_TRACE__';
+        const mIdx = direct.stdout.indexOf(marker);
+        if (mIdx !== -1) {
+          try {
+            const pkt = JSON.parse(direct.stdout.slice(mIdx + marker.length));
+            const failed = !pkt.ok;
+            sendJson(res, 200, {
+              ok: !!pkt.ok,
+              compileError: failed,
+              runtimeLabel: `${info.pythonVersion} (settrace)`,
+              diagnostics: failed
+                ? [{ line: pkt.errorLine || 1, severity: 'error', message: String(pkt.stderr || 'Runtime error').slice(0, 220), source: 'gcc' }]
+                : [],
+              stdout: pkt.stdout || '',
+              stderr: pkt.stderr || '',
+              exitCode: pkt.exitCode ?? 0,
+              rawSteps: Array.isArray(pkt.rawSteps) ? pkt.rawSteps : [],
+              truncated: !!pkt.truncated,
+              durationMs: Date.now() - startMs,
+            });
+            return;
+          } catch {}
+        }
         const failed = direct.exitCode !== 0 && !direct.killed;
         sendJson(res, 200, {
           ok: !failed,
@@ -512,12 +537,35 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      // --- JavaScript (Node) ---
+      // --- JavaScript (Node + V8 Inspector runtime tracer!) ---
       if (language === 'javascript') {
         if (!info.nodeVersion) return sendJson(res, 503, { ok: false, error: 'node not available' });
         const srcPath = path.join(tmpDir, 'prog.js');
         fs.writeFileSync(srcPath, code, 'utf8');
-        const direct = await runDirect('node', [srcPath], stdinText, tmpDir, 3000);
+        const direct = await runDirect('node', [JS_TRACER, srcPath], stdinText, tmpDir, 5000);
+        const marker = '__CFLOW_TRACE__';
+        const mIdx = direct.stdout.indexOf(marker);
+        if (mIdx !== -1) {
+          try {
+            const pkt = JSON.parse(direct.stdout.slice(mIdx + marker.length));
+            const failed = !pkt.ok;
+            sendJson(res, 200, {
+              ok: !!pkt.ok,
+              compileError: failed,
+              runtimeLabel: `Node ${info.nodeVersion} (inspector)`,
+              diagnostics: failed
+                ? [{ line: pkt.errorLine || 1, severity: 'error', message: String(pkt.stderr || 'Runtime error').slice(0, 220), source: 'gcc' }]
+                : [],
+              stdout: pkt.stdout || '',
+              stderr: pkt.stderr || '',
+              exitCode: pkt.exitCode ?? 0,
+              rawSteps: Array.isArray(pkt.rawSteps) ? pkt.rawSteps : [],
+              truncated: !!pkt.truncated,
+              durationMs: Date.now() - startMs,
+            });
+            return;
+          } catch {}
+        }
         const failed = direct.exitCode !== 0 && !direct.killed;
         sendJson(res, 200, {
           ok: !failed,

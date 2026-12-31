@@ -59,6 +59,34 @@ struct ToolchainInfo {
     python_cmd: String,
 }
 
+const PY_TRACER_SRC: &str = include_str!("../../server/py_tracer.py");
+const JS_TRACER_SRC: &str = include_str!("../../server/js_tracer.mjs");
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+struct RawFrame {
+    level: u32,
+    func: String,
+    file: String,
+    line: u32,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+struct RawVar {
+    name: String,
+    #[serde(rename = "type")]
+    var_type: String,
+    value: String,
+    bytes: u32,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+struct RawTraceStep {
+    line: u32,
+    func: String,
+    frames: Vec<RawFrame>,
+    vars: Vec<RawVar>,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeRunResult {
@@ -69,6 +97,8 @@ struct NativeRunResult {
     stderr: String,
     exit_code: Option<i32>,
     diagnostics: Vec<NativeDiagnostic>,
+    raw_steps: Vec<RawTraceStep>,
+    truncated: bool,
     duration_ms: u64,
 }
 
@@ -245,6 +275,187 @@ fn native_detect_toolchain() -> ToolchainInfo {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TracerPacket {
+    ok: bool,
+    stdout: String,
+    stderr: String,
+    error_line: Option<u32>,
+    exit_code: Option<i32>,
+    raw_steps: Vec<RawTraceStep>,
+    truncated: Option<bool>,
+}
+
+fn parse_tracer_packet(stdout: &str) -> Option<TracerPacket> {
+    let marker = "__CFLOW_TRACE__";
+    let idx = stdout.find(marker)?;
+    serde_json::from_str::<TracerPacket>(&stdout[idx + marker.len()..]).ok()
+}
+
+fn extract_quoted_field(line: &str, key: &str) -> Option<String> {
+    let needle = format!("{}=\"", key);
+    let start = line.find(&needle)? + needle.len();
+    let mut out = String::new();
+    let mut chars = line[start..].chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(esc) = chars.next() {
+                match esc {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    other => out.push(other),
+                }
+            }
+        } else if c == '"' {
+            return Some(out);
+        } else {
+            out.push(c);
+        }
+    }
+    None
+}
+
+fn parse_mi_vars(payload: &str) -> Vec<RawVar> {
+    let mut vars = Vec::new();
+    let mut rest = payload;
+    while let Some(idx) = rest.find("{name=\"") {
+        let sub = &rest[idx..];
+        let end = sub.find('}').unwrap_or(sub.len());
+        let chunk = &sub[..end];
+        if let Some(name) = extract_quoted_field(chunk, "name") {
+            let var_type = extract_quoted_field(chunk, "type").unwrap_or_else(|| "int".to_string());
+            let value = extract_quoted_field(chunk, "value").unwrap_or_else(|| "?".to_string());
+            let bytes = if var_type.contains('*') { 8 } else if var_type.contains("double") || var_type.contains("long") { 8 } else if var_type.contains("char") { 1 } else { 4 };
+            vars.push(RawVar { name, var_type, value, bytes });
+        }
+        rest = &sub[end.min(sub.len())..];
+        if rest.is_empty() || vars.len() >= 20 { break; }
+    }
+    vars
+}
+
+fn run_gdb_mi_trace(bin_path: &PathBuf, src_base: &str, cwd: &PathBuf, stdin_text: &str, max_steps: usize) -> Vec<RawTraceStep> {
+    use std::io::{BufRead, BufReader};
+    let stdin_file = cwd.join("stdin.txt");
+    let _ = fs::write(&stdin_file, if stdin_text.ends_with('\n') || stdin_text.is_empty() { stdin_text.to_string() } else { format!("{}\n", stdin_text) });
+
+    let mut gdb = match silent_command("gdb")
+        .args(["--quiet", "--nx", "--interpreter=mi2", &bin_path.to_string_lossy()])
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+
+    let mut gdb_in = match gdb.stdin.take() { Some(s) => s, None => { let _ = gdb.kill(); return Vec::new(); } };
+    let gdb_out = match gdb.stdout.take() { Some(s) => s, None => { let _ = gdb.kill(); return Vec::new(); } };
+    let mut reader = BufReader::new(gdb_out);
+    let mut seq = 1u32;
+
+    let mut send_wait_done = |cmd: &str| -> String {
+        let tok = seq;
+        seq += 1;
+        let _ = writeln!(gdb_in, "{}{}", tok, cmd);
+        let _ = gdb_in.flush();
+        let prefix = format!("{}^", tok);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => return String::new(),
+                Ok(_) => {
+                    if line.starts_with(&prefix) {
+                        return line.clone();
+                    }
+                }
+            }
+        }
+    };
+
+    let mut wait_stopped = |reader: &mut BufReader<std::process::ChildStdout>| -> Option<(String, String, u32, bool)> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => return None,
+                Ok(_) => {
+                    let t = line.trim();
+                    if t.starts_with("*stopped") {
+                        let reason = extract_quoted_field(t, "reason").unwrap_or_default();
+                        let file = extract_quoted_field(t, "file").unwrap_or_default();
+                        let func = extract_quoted_field(t, "func").unwrap_or_else(|| "main".to_string());
+                        let ln = extract_quoted_field(t, "line").and_then(|s| s.parse::<u32>().ok()).unwrap_or(1);
+                        let exited = reason.starts_with("exited") || reason == "signal-received";
+                        return Some((file, func, ln, exited));
+                    }
+                }
+            }
+        }
+    };
+
+    let _ = send_wait_done("-gdb-set pagination off");
+    let _ = send_wait_done("-gdb-set confirm off");
+    let _ = send_wait_done("-gdb-set debuginfod enabled off");
+    let _ = send_wait_done("-gdb-set startup-with-shell on");
+    let _ = send_wait_done(&format!("-gdb-set args < {}", stdin_file.to_string_lossy()));
+    let _ = send_wait_done("-break-insert main");
+    let _ = writeln!(gdb_in, "{}-exec-run", seq);
+    seq += 1;
+    let _ = gdb_in.flush();
+
+    let mut cur = match wait_stopped(&mut reader) {
+        Some(s) if !s.3 => s,
+        _ => { let _ = gdb.kill(); return Vec::new(); }
+    };
+
+    let mut steps = Vec::new();
+    for _ in 0..max_steps {
+        let in_user = cur.0.ends_with(src_base);
+        if in_user {
+            let vars_payload = {
+                let tok = seq;
+                seq += 1;
+                let _ = writeln!(gdb_in, "{}-stack-list-variables --all-values", tok);
+                let _ = gdb_in.flush();
+                let prefix = format!("{}^", tok);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break String::new(),
+                        Ok(_) => if line.starts_with(&prefix) { break line; },
+                    }
+                }
+            };
+            steps.push(RawTraceStep {
+                line: cur.2,
+                func: cur.1.clone(),
+                frames: vec![RawFrame { level: 0, func: cur.1.clone(), file: src_base.to_string(), line: cur.2 }],
+                vars: parse_mi_vars(&vars_payload),
+            });
+        }
+        let step_cmd = if in_user { "-exec-step" } else { "-exec-finish" };
+        let _ = writeln!(gdb_in, "{}{}", seq, step_cmd);
+        seq += 1;
+        let _ = gdb_in.flush();
+        match wait_stopped(&mut reader) {
+            Some(s) if !s.3 => cur = s,
+            _ => break,
+        }
+    }
+    let _ = writeln!(gdb_in, "-gdb-exit");
+    let _ = gdb.kill();
+    steps
+}
+
 #[tauri::command]
 fn native_run_code(code: String, language: String, stdin: String) -> NativeRunResult {
     let start = Instant::now();
@@ -264,6 +475,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                     message: e.to_string(),
                     source: "native".to_string(),
                 }],
+                raw_steps: vec![],
+                truncated: false,
                 duration_ms: 0,
             }
         }
@@ -276,7 +489,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
             let compiler = if is_cpp { "g++" } else { "gcc" };
             let ext = if is_cpp { "cpp" } else { "c" };
             let std_flag = if is_cpp { "-std=c++17" } else { "-std=c11" };
-            let src_path = cwd.join(format!("prog.{}", ext));
+            let src_name = format!("prog.{}", ext);
+            let src_path = cwd.join(&src_name);
             let bin_name = if cfg!(target_os = "windows") { "prog.exe" } else { "prog" };
             let bin_path = cwd.join(bin_name);
             let _ = fs::write(&src_path, &code);
@@ -306,6 +520,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                         message: format!("{} compiler not found — install GCC/MinGW or WSL.", compiler),
                         source: "native".to_string(),
                     }],
+                    raw_steps: vec![],
+                    truncated: false,
                     duration_ms: start.elapsed().as_millis() as u64,
                 },
                 Ok(comp) if !comp.status.success() => {
@@ -323,6 +539,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                         } else {
                             diags
                         },
+                        raw_steps: vec![],
+                        truncated: false,
                         duration_ms: start.elapsed().as_millis() as u64,
                     }
                 }
@@ -330,16 +548,31 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                     let warn_stderr = String::from_utf8_lossy(&comp.stderr).to_string();
                     let warnings = parse_gcc_diagnostics(&warn_stderr);
                     match run_with_stdin(&bin_path.to_string_lossy(), &[], &cwd, &stdin) {
-                        Ok((stdout, stderr, exit_code)) => NativeRunResult {
-                            ok: true,
-                            compile_error: false,
-                            runtime_label: format!("{} (Native)", compiler.to_uppercase()),
-                            stdout,
-                            stderr,
-                            exit_code,
-                            diagnostics: warnings,
-                            duration_ms: start.elapsed().as_millis() as u64,
-                        },
+                        Ok((stdout, stderr, exit_code)) => {
+                            let has_gdb = probe_version("gdb", &["--version"]).is_some();
+                            let raw_steps = if has_gdb {
+                                run_gdb_mi_trace(&bin_path, &src_name, &cwd, &stdin, 220)
+                            } else {
+                                Vec::new()
+                            };
+                            let label = if !raw_steps.is_empty() {
+                                format!("{} + GDB (Native)", compiler.to_uppercase())
+                            } else {
+                                format!("{} (Native)", compiler.to_uppercase())
+                            };
+                            NativeRunResult {
+                                ok: true,
+                                compile_error: false,
+                                runtime_label: label,
+                                stdout,
+                                stderr,
+                                exit_code,
+                                diagnostics: warnings,
+                                truncated: raw_steps.len() >= 220,
+                                raw_steps,
+                                duration_ms: start.elapsed().as_millis() as u64,
+                            }
+                        }
                         Err(err) => NativeRunResult {
                             ok: false,
                             compile_error: false,
@@ -348,6 +581,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                             stderr: err.clone(),
                             exit_code: None,
                             diagnostics: parse_generic_diagnostics(&err),
+                            raw_steps: vec![],
+                            truncated: false,
                             duration_ms: start.elapsed().as_millis() as u64,
                         },
                     }
@@ -357,24 +592,53 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
         "python" => {
             let (py_cmd, _) = find_python();
             let src_path = cwd.join("prog.py");
+            let tracer_path = cwd.join("py_tracer.py");
             let _ = fs::write(&src_path, &code);
+            let _ = fs::write(&tracer_path, PY_TRACER_SRC);
             let args = if py_cmd == "py" {
-                vec!["-3".to_string(), src_path.to_string_lossy().to_string()]
+                vec!["-3".to_string(), tracer_path.to_string_lossy().to_string(), src_path.to_string_lossy().to_string()]
             } else {
-                vec![src_path.to_string_lossy().to_string()]
+                vec![tracer_path.to_string_lossy().to_string(), src_path.to_string_lossy().to_string()]
             };
             match run_with_stdin(&py_cmd, &args, &cwd, &stdin) {
                 Ok((stdout, stderr, exit_code)) => {
-                    let ok = exit_code.unwrap_or(1) == 0;
-                    NativeRunResult {
-                        ok,
-                        compile_error: !ok,
-                        runtime_label: "Python (Native)".to_string(),
-                        stdout,
-                        stderr: stderr.clone(),
-                        exit_code,
-                        diagnostics: if ok { vec![] } else { parse_generic_diagnostics(&stderr) },
-                        duration_ms: start.elapsed().as_millis() as u64,
+                    if let Some(pkt) = parse_tracer_packet(&stdout) {
+                        let diags = if pkt.ok {
+                            vec![]
+                        } else {
+                            vec![NativeDiagnostic {
+                                line: pkt.error_line.unwrap_or(1),
+                                severity: "error".to_string(),
+                                message: pkt.stderr.clone(),
+                                source: "native".to_string(),
+                            }]
+                        };
+                        NativeRunResult {
+                            ok: pkt.ok,
+                            compile_error: !pkt.ok,
+                            runtime_label: "Python (settrace)".to_string(),
+                            stdout: pkt.stdout,
+                            stderr: pkt.stderr,
+                            exit_code: pkt.exit_code,
+                            diagnostics: diags,
+                            truncated: pkt.truncated.unwrap_or(false),
+                            raw_steps: pkt.raw_steps,
+                            duration_ms: start.elapsed().as_millis() as u64,
+                        }
+                    } else {
+                        let ok = exit_code.unwrap_or(1) == 0;
+                        NativeRunResult {
+                            ok,
+                            compile_error: !ok,
+                            runtime_label: "Python (Native)".to_string(),
+                            stdout,
+                            stderr: stderr.clone(),
+                            exit_code,
+                            diagnostics: if ok { vec![] } else { parse_generic_diagnostics(&stderr) },
+                            raw_steps: vec![],
+                            truncated: false,
+                            duration_ms: start.elapsed().as_millis() as u64,
+                        }
                     }
                 }
                 Err(e) => NativeRunResult {
@@ -385,26 +649,58 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                     stderr: e.clone(),
                     exit_code: None,
                     diagnostics: parse_generic_diagnostics(&e),
+                    raw_steps: vec![],
+                    truncated: false,
                     duration_ms: start.elapsed().as_millis() as u64,
                 },
             }
         }
         "javascript" => {
             let src_path = cwd.join("prog.js");
+            let tracer_path = cwd.join("js_tracer.mjs");
             let _ = fs::write(&src_path, &code);
-            let args = vec![src_path.to_string_lossy().to_string()];
+            let _ = fs::write(cwd.join("stdin.txt"), &stdin);
+            let _ = fs::write(&tracer_path, JS_TRACER_SRC);
+            let args = vec![tracer_path.to_string_lossy().to_string(), src_path.to_string_lossy().to_string()];
             match run_with_stdin("node", &args, &cwd, &stdin) {
                 Ok((stdout, stderr, exit_code)) => {
-                    let ok = exit_code.unwrap_or(1) == 0;
-                    NativeRunResult {
-                        ok,
-                        compile_error: !ok,
-                        runtime_label: "Node.js (Native)".to_string(),
-                        stdout,
-                        stderr: stderr.clone(),
-                        exit_code,
-                        diagnostics: if ok { vec![] } else { parse_generic_diagnostics(&stderr) },
-                        duration_ms: start.elapsed().as_millis() as u64,
+                    if let Some(pkt) = parse_tracer_packet(&stdout) {
+                        let diags = if pkt.ok {
+                            vec![]
+                        } else {
+                            vec![NativeDiagnostic {
+                                line: pkt.error_line.unwrap_or(1),
+                                severity: "error".to_string(),
+                                message: pkt.stderr.clone(),
+                                source: "native".to_string(),
+                            }]
+                        };
+                        NativeRunResult {
+                            ok: pkt.ok,
+                            compile_error: !pkt.ok,
+                            runtime_label: "Node.js (inspector)".to_string(),
+                            stdout: pkt.stdout,
+                            stderr: pkt.stderr,
+                            exit_code: pkt.exit_code,
+                            diagnostics: diags,
+                            truncated: pkt.truncated.unwrap_or(false),
+                            raw_steps: pkt.raw_steps,
+                            duration_ms: start.elapsed().as_millis() as u64,
+                        }
+                    } else {
+                        let ok = exit_code.unwrap_or(1) == 0;
+                        NativeRunResult {
+                            ok,
+                            compile_error: !ok,
+                            runtime_label: "Node.js (Native)".to_string(),
+                            stdout,
+                            stderr: stderr.clone(),
+                            exit_code,
+                            diagnostics: if ok { vec![] } else { parse_generic_diagnostics(&stderr) },
+                            raw_steps: vec![],
+                            truncated: false,
+                            duration_ms: start.elapsed().as_millis() as u64,
+                        }
                     }
                 }
                 Err(e) => NativeRunResult {
@@ -415,6 +711,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                     stderr: e.clone(),
                     exit_code: None,
                     diagnostics: parse_generic_diagnostics(&e),
+                    raw_steps: vec![],
+                    truncated: false,
                     duration_ms: start.elapsed().as_millis() as u64,
                 },
             }
@@ -435,6 +733,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                         stderr: stderr.clone(),
                         exit_code,
                         diagnostics: if ok { vec![] } else { parse_generic_diagnostics(&stderr) },
+                        raw_steps: vec![],
+                        truncated: false,
                         duration_ms: start.elapsed().as_millis() as u64,
                     }
                 }
@@ -446,6 +746,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                     stderr: e.clone(),
                     exit_code: None,
                     diagnostics: parse_generic_diagnostics(&e),
+                    raw_steps: vec![],
+                    truncated: false,
                     duration_ms: start.elapsed().as_millis() as u64,
                 },
             }
@@ -458,6 +760,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
             stderr: format!("Unsupported language: {}", language),
             exit_code: None,
             diagnostics: vec![],
+            raw_steps: vec![],
+            truncated: false,
             duration_ms: start.elapsed().as_millis() as u64,
         },
     };

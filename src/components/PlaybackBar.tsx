@@ -17,6 +17,9 @@ interface PlaybackBarProps {
   onSeek: (idx: number) => void;
   onSpeedChange: (speed: number) => void;
   onOpenBigO: () => void;
+  onExplainStep?: () => void;
+  aiLoading?: boolean;
+  aiNote?: string | null;
 }
 
 const SPEEDS = [0.5, 1, 1.5, 2, 4];
@@ -40,6 +43,9 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   onSeek,
   onSpeedChange,
   onOpenBigO,
+  onExplainStep,
+  aiLoading = false,
+  aiNote = null,
 }) => {
   const maxIdx = Math.max(0, steps.length - 1);
   const step = steps[currentIndex] ?? null;
@@ -50,7 +56,19 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
       <div className="dock-summary-row">
         <span className="dock-explain-inline" title={step?.narration}>
           <Icon name="notes" size={13} className="narr-icon" />
-          <span>{step ? step.narration : 'Press Play to trace step by step.'}</span>
+          <span>{step ? step.narration : 'Press Run to trace step by step.'}</span>
+          {onExplainStep && step && (
+            <button
+              type="button"
+              className="mini-ai-btn"
+              onClick={onExplainStep}
+              disabled={aiLoading}
+              title="Explain this line or library call with your free AI key (Gemini / Groq)"
+            >
+              <Icon name="auto_awesome" size={12} />
+              <span>{aiLoading ? '…' : 'AI'}</span>
+            </button>
+          )}
         </span>
         <span className="dock-out-inline" title={outputDisplay}>
           <Icon name="terminal" size={13} className="out-icon" />
@@ -65,6 +83,13 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
           )}
         </span>
       </div>
+
+      {aiNote && (
+        <div className="dock-ai-note">
+          <Icon name="auto_awesome" size={13} />
+          <span>{aiNote}</span>
+        </div>
+      )}
 
       <div className="playback-controls slim">
         <div className="transport-btns">

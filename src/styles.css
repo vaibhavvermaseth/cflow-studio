@@ -2128,6 +2128,72 @@ html[data-theme='dark'] .tok-num { color: #fb923c; }
   padding: 6px 4px 0;
 }
 
+/* Free AI Provider Presets & Explain Step Button */
+.ai-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.ai-preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-inset);
+  color: var(--text);
+  font-family: var(--sans);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.ai-preset-card:hover { border-color: var(--hairline-strong); }
+.ai-preset-card.active { border-color: var(--accent); background: var(--accent-soft); }
+.ai-preset-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.ai-preset-top strong { font-size: 12px; font-weight: 650; }
+.ai-preset-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-elev);
+  color: var(--accent);
+  border: 1px solid var(--hairline);
+}
+.ai-preset-note { font-size: 10.8px; color: var(--muted); line-height: 1.35; }
+.ai-key-row { display: flex; align-items: center; gap: 8px; }
+.ai-key-row .text-input { flex: 1; }
+.mini-ai-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  border: 1px solid var(--hairline-strong);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.mini-ai-btn:hover { border-color: var(--accent); }
+.dock-ai-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 11.8px;
+  line-height: 1.4;
+}
+.dock-ai-note .ms-icon { color: var(--accent); margin-top: 1px; }
+@media (max-width: 520px) { .ai-preset-grid { grid-template-columns: 1fr; } }
+
 @media (max-width: 540px) {
   .setup-modal { border-radius: 14px; }
   .setup-header { padding: 13px 14px; }

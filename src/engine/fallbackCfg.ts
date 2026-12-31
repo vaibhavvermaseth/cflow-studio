@@ -171,12 +171,47 @@ export function buildFallbackCFGs(
     const startNode = addNode('start', `START ${fn.name}()`, fn.startLine);
     let prev = startNode;
     const maxBody = Math.min(fn.lines.length, 28);
+    const bodyNodes: FlowNode[] = [];
     for (let idx = 0; idx < maxBody; idx++) {
       const entry = fn.lines[idx];
       const info = classifyLine(entry.text);
       const n = addNode(info.shape, info.label, entry.lineNo);
       edges.push(connectNodes(`${fn.name}_e${edges.length + 1}`, prev, n));
+      bodyNodes.push(n);
       prev = n;
+    }
+    // Add visual loop-back curves & branch-skip arrows so complex CFGs read like real flowcharts
+    for (let b = 0; b < bodyNodes.length; b++) {
+      const cur = bodyNodes[b];
+      if (cur.shape === 'loop' && b + 1 < bodyNodes.length) {
+        const bodyEnd = bodyNodes[Math.min(bodyNodes.length - 1, b + 2)];
+        const rx = cx + 148;
+        const yFrom = bodyEnd.y;
+        const yTo = cur.y;
+        edges.push({
+          id: `${fn.name}_lb${edges.length + 1}`,
+          from: bodyEnd.id,
+          to: cur.id,
+          label: 'repeat',
+          path: `M ${cur.x + bodyEnd.width / 2} ${yFrom} L ${rx} ${yFrom} L ${rx} ${yTo} L ${cur.x + cur.width / 2} ${yTo}`,
+          labelX: rx + 6,
+          labelY: (yFrom + yTo) / 2,
+          kind: 'loop_back',
+        });
+      } else if (cur.shape === 'decision' && b + 2 < bodyNodes.length) {
+        const skipTo = bodyNodes[b + 2];
+        const lx = cx - 148;
+        edges.push({
+          id: `${fn.name}_f${edges.length + 1}`,
+          from: cur.id,
+          to: skipTo.id,
+          label: 'F',
+          path: `M ${cur.x - cur.width / 2} ${cur.y} L ${lx} ${cur.y} L ${lx} ${skipTo.y} L ${skipTo.x - skipTo.width / 2} ${skipTo.y}`,
+          labelX: lx - 10,
+          labelY: (cur.y + skipTo.y) / 2,
+          kind: 'false',
+        });
+      }
     }
     const endNode = addNode('end', `END ${fn.name}()`, fn.endLine);
     edges.push(connectNodes(`${fn.name}_e${edges.length + 1}`, prev, endNode));
@@ -185,7 +220,7 @@ export function buildFallbackCFGs(
       funcName: fn.name,
       nodes,
       edges,
-      width: 400,
+      width: 480,
       height: Math.max(220, y + 28),
     };
   }

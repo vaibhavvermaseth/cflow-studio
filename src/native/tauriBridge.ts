@@ -65,6 +65,13 @@ export interface NativeToolchainInfo {
   pythonCmd: string;
 }
 
+export interface NativeRawStep {
+  line: number;
+  func: string;
+  frames: { level: number; func: string; file: string; line: number }[];
+  vars: { name: string; type: string; value: string; bytes: number }[];
+}
+
 export interface NativeRunResult {
   ok: boolean;
   compileError: boolean;
@@ -73,6 +80,8 @@ export interface NativeRunResult {
   stderr: string;
   exitCode: number | null;
   diagnostics: Diagnostic[];
+  rawSteps?: NativeRawStep[];
+  truncated?: boolean;
   durationMs: number;
 }
 

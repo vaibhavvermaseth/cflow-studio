@@ -84,7 +84,8 @@ export function normalizeGCCSteps(
   rawSteps: GCCBridgeRawStep[],
   codeLines: string[],
   lineToNode: Record<string, string>,
-  finalStdout: string
+  finalStdout: string,
+  runtimeTag = 'Runtime'
 ): TraceStep[] {
   const steps: TraceStep[] = [];
   const ops: OpCounts = {
@@ -108,8 +109,8 @@ export function normalizeGCCSteps(
     const raw = rawSteps[i];
     const lineText = (codeLines[raw.line - 1] ?? '').trim();
     const fn = raw.func || 'main';
-    const isCond = /^(if|for|while)\s*\(/.test(lineText);
-    const isIO = /\b(printf|scanf|puts|putchar)\s*\(/.test(lineText);
+    const isCond = /^(if|elif|for|while)\b/.test(lineText);
+    const isIO = /\b(printf|fprintf|scanf|puts|putchar|cout|cin|System\.out|console\.log|print)\s*\(/.test(lineText);
     const isRet = /^return\b/.test(lineText);
     const tag = isCond ? 'cond' : isIO ? 'io' : isRet ? 'return' : 'any';
 
@@ -123,7 +124,9 @@ export function normalizeGCCSteps(
       ops.loopIterations++;
       ops.total++;
     }
-    if (i > 0 && raw.frames.length > rawSteps[i - 1].frames.length) {
+    const prevFn = i > 0 ? (rawSteps[i - 1].func || 'main') : fn;
+    const enteredFn = i > 0 && (raw.frames.length > rawSteps[i - 1].frames.length || fn !== prevFn);
+    if (enteredFn) {
       ops.functionCalls++;
       ops.total++;
     }
@@ -133,9 +136,17 @@ export function normalizeGCCSteps(
       lineToNode[`${fn}:${raw.line}:any`] ??
       `${fn}_n1`;
 
+    const diffs: string[] = [];
     const vars = raw.vars.map((v, idx) => {
-      const changed = prevVarVals[`${fn}:${v.name}`] !== v.value;
-      prevVarVals[`${fn}:${v.name}`] = v.value;
+      const key = `${fn}:${v.name}`;
+      const oldVal = prevVarVals[key];
+      const changed = oldVal !== v.value;
+      if (changed && oldVal !== undefined && diffs.length < 2) {
+        diffs.push(`${v.name}: ${oldVal} → ${v.value}`);
+      } else if (oldVal === undefined && i > 0 && diffs.length < 2) {
+        diffs.push(`${v.name} = ${v.value}`);
+      }
+      prevVarVals[key] = v.value;
       return {
         name: v.name,
         type: v.type,
@@ -173,7 +184,13 @@ export function normalizeGCCSteps(
           ];
 
     const event: TraceStep['event'] =
-      i === 0 ? 'start' : isCond ? 'condition' : isIO ? 'io' : isRet ? 'return' : 'assign';
+      i === 0 ? 'start' : isCond ? 'condition' : isIO ? 'io' : isRet ? 'return' : enteredFn ? 'call' : 'assign';
+
+    const changeNote = diffs.length > 0 ? ` (${diffs.join(', ')})` : '';
+    const fnNote = enteredFn ? `Entered ${fn}() — ` : '';
+    const narration = lineText
+      ? `[${runtimeTag}] ${fnNote}${lineText}${changeNote}`
+      : `[${runtimeTag}] ${fnNote}Line ${raw.line} in ${fn}()${changeNote}`;
 
     steps.push({
       stepIndex: i,
@@ -182,10 +199,8 @@ export function normalizeGCCSteps(
       event,
       nodeId,
       prevNodeId,
-      narration: lineText
-        ? `[GCC+GDB] Line ${raw.line} in ${fn}(): ${lineText}`
-        : `[GCC+GDB] Executing line ${raw.line} in ${fn}()`,
-      expressionEval: lineText.slice(0, 48),
+      narration,
+      expressionEval: diffs[0] ?? lineText.slice(0, 48),
       stdout: i === rawSteps.length - 1 ? finalStdout : '',
       ops: { ...ops },
       stack,

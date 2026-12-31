@@ -126,8 +126,13 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
   if (isTauriNative() && preferGCC) {
     const nat = await nativeRunCode(code, language, stdin);
     if (nat) {
+      const codeLines = code.split('\n');
       let steps = localRun.ok ? localRun.steps : [];
-      if (nat.ok && steps.length === 0) {
+      // Always prefer real native runtime traces (GDB MI2 / Python sys.settrace / Node inspector)
+      // when available — handles ANY third-party library, vtables, pointers, and complex syntax!
+      if (nat.ok && nat.rawSteps && nat.rawSteps.length > 0) {
+        steps = normalizeGCCSteps(nat.rawSteps, codeLines, cfg.lineToNode, nat.stdout ?? '', nat.runtimeLabel);
+      } else if (nat.ok && steps.length === 0) {
         steps = buildFallbackSteps(code, language, cfg.flowgraphs, nat.stdout, nat.exitCode);
       }
       return {
@@ -142,7 +147,7 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
         exitCode: nat.exitCode,
         diagnostics: nat.diagnostics,
         complexity,
-        truncated: localRun.truncated,
+        truncated: localRun.truncated || !!nat.truncated,
         durationMs: Math.round(performance.now() - startMs),
         error: nat.ok ? undefined : (nat.diagnostics[0]?.message ?? nat.stderr ?? 'Execution failed'),
       };
@@ -177,8 +182,15 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
         const mergedDiags = [...(bridgeRes.diagnostics ?? [])];
         const codeLines = code.split('\n');
         let steps = localRun.steps;
-        if ((!localRun.ok || localRun.steps.length === 0) && bridgeRes.rawSteps && bridgeRes.rawSteps.length > 0) {
-          steps = normalizeGCCSteps(bridgeRes.rawSteps, codeLines, cfg.lineToNode, bridgeRes.stdout ?? '');
+        // Prefer REAL native runtime steps (GDB MI2 / Python sys.settrace / JS inspector) whenever returned!
+        if (bridgeRes.rawSteps && bridgeRes.rawSteps.length > 0 && (!localRun.ok || !hasFullCfg || language === 'python' || language === 'javascript')) {
+          steps = normalizeGCCSteps(
+            bridgeRes.rawSteps,
+            codeLines,
+            cfg.lineToNode,
+            bridgeRes.stdout ?? '',
+            bridgeRes.runtimeLabel || language.toUpperCase()
+          );
         }
         if (steps.length === 0) {
           steps = buildFallbackSteps(code, language, cfg.flowgraphs, bridgeRes.stdout ?? '', bridgeRes.exitCode ?? 0);
