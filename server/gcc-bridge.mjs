@@ -10,11 +10,13 @@ import { WebSocketServer } from 'ws';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PTY_HELPER = path.join(__dirname, 'pty_helper.py');
+const IS_WIN = process.platform === 'win32';
 const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.CFLOW_GCC_PORT || 4321);
 const HOST = '127.0.0.1';
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_STDOUT_BYTES = 64 * 1024;
+let detectedPythonCmd = IS_WIN ? 'python' : 'python3';
 
 function isAllowedLocalOrigin(origin) {
   if (!origin) return true; // local CLI / curl
@@ -45,6 +47,19 @@ async function probe(cmd, args = ['--version']) {
   }
 }
 
+async function detectPython() {
+  const candidates = IS_WIN ? ['python', 'py', 'python3'] : ['python3', 'python'];
+  for (const cmd of candidates) {
+    const args = cmd === 'py' ? ['-3', '--version'] : ['--version'];
+    const ver = await probe(cmd, args);
+    if (ver) {
+      detectedPythonCmd = cmd;
+      return ver;
+    }
+  }
+  return undefined;
+}
+
 async function detectToolchain() {
   if (cachedInfo) return cachedInfo;
   const [gccVersion, gppVersion, gdbVersion, pythonVersion, nodeVersion, javaVersion] =
@@ -52,7 +67,7 @@ async function detectToolchain() {
       probe('gcc'),
       probe('g++'),
       probe('gdb'),
-      probe('python3'),
+      detectPython(),
       probe('node', ['-v']),
       probe('java', ['-version']),
     ]);
@@ -426,7 +441,7 @@ const server = http.createServer(async (req, res) => {
         const ext = language === 'cpp' ? 'cpp' : 'c';
         const srcName = `prog.${ext}`;
         const srcPath = path.join(tmpDir, srcName);
-        const binPath = path.join(tmpDir, 'prog');
+        const binPath = path.join(tmpDir, IS_WIN ? 'prog.exe' : 'prog');
         fs.writeFileSync(srcPath, code, 'utf8');
 
         const stdFlag = language === 'cpp' ? '-std=c++17' : '-std=c11';
@@ -477,10 +492,11 @@ const server = http.createServer(async (req, res) => {
 
       // --- Python ---
       if (language === 'python') {
-        if (!info.pythonVersion) return sendJson(res, 503, { ok: false, error: 'python3 not available' });
+        if (!info.pythonVersion) return sendJson(res, 503, { ok: false, error: 'python not available' });
         const srcPath = path.join(tmpDir, 'prog.py');
         fs.writeFileSync(srcPath, code, 'utf8');
-        const direct = await runDirect('python3', [srcPath], stdinText, tmpDir, 3000);
+        const pyArgs = detectedPythonCmd === 'py' ? ['-3', srcPath] : [srcPath];
+        const direct = await runDirect(detectedPythonCmd, pyArgs, stdinText, tmpDir, 3000);
         const failed = direct.exitCode !== 0 && !direct.killed;
         sendJson(res, 200, {
           ok: !failed,
@@ -580,7 +596,65 @@ wss.on('connection', (ws, req) => {
   const reqCwd = expandHome(url.searchParams.get('cwd') || '');
   const cwd = reqCwd && fs.existsSync(reqCwd) ? reqCwd : os.homedir();
 
-  const ptyProc = spawn('python3', [PTY_HELPER], {
+  // Native Windows fallback shell (POSIX pty/fcntl/termios are unavailable on win32)
+  if (IS_WIN) {
+    const shellBin = process.env.COMSPEC?.toLowerCase().includes('cmd') ? 'powershell.exe' : (process.env.SHELL || 'powershell.exe');
+    const winArgs = shellBin.toLowerCase().includes('powershell') ? ['-NoLogo', '-NoProfile'] : [];
+    const shellProc = spawn(shellBin, winArgs, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    let lineBuf = '';
+
+    const toCrLf = (buf) => buf.toString('utf8').replace(/\r?\n/g, '\r\n');
+    if (ws.readyState === ws.OPEN) {
+      ws.send('\x1b[36m[CFlow Windows Shell — zero-dependency mode]\x1b[0m\r\n');
+    }
+
+    shellProc.stdout.on('data', (chunk) => {
+      if (ws.readyState === ws.OPEN) ws.send(toCrLf(chunk));
+    });
+    shellProc.stderr.on('data', (chunk) => {
+      if (ws.readyState === ws.OPEN) ws.send(`\x1b[31m${toCrLf(chunk)}\x1b[0m`);
+    });
+    shellProc.on('error', (err) => {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(`\r\n\x1b[31mCould not start ${shellBin}: ${err.message}\x1b[0m\r\n`);
+        try { ws.close(); } catch {}
+      }
+    });
+    shellProc.on('close', () => {
+      try { ws.close(); } catch {}
+    });
+
+    ws.on('message', (data) => {
+      const str = data.toString('utf8');
+      if (str.startsWith('{"type":"resize"')) return;
+      if (str === '\r' || str === '\n') {
+        if (ws.readyState === ws.OPEN) ws.send('\r\n');
+        try { shellProc.stdin.write(lineBuf + '\n'); } catch {}
+        lineBuf = '';
+      } else if (str === '\x7f' || str === '\b') {
+        if (lineBuf.length > 0) {
+          lineBuf = lineBuf.slice(0, -1);
+          if (ws.readyState === ws.OPEN) ws.send('\b \b');
+        }
+      } else if (str === '\x03') {
+        lineBuf = '';
+        try { shellProc.kill('SIGINT'); } catch {}
+      } else if (str >= ' ') {
+        lineBuf += str;
+        if (ws.readyState === ws.OPEN) ws.send(str);
+      }
+    });
+
+    ws.on('close', () => {
+      try { shellProc.kill(); } catch {}
+    });
+    ws.on('error', () => {
+      try { shellProc.kill(); } catch {}
+    });
+    return;
+  }
+
+  const ptyProc = spawn(detectedPythonCmd, [PTY_HELPER], {
     env: { ...process.env, CFLOW_TERM_CWD: cwd },
     stdio: ['pipe', 'pipe', 'pipe'],
   });

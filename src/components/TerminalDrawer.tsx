@@ -2,16 +2,24 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { LanguageId } from '../types';
 import { Icon } from './Icon';
 
 export interface TerminalHandle {
   sendCommand: (command: string) => void;
   writeOutput: (text: string) => void;
+  reconnect: () => void;
 }
 
 interface TerminalPaneProps {
   theme: 'light' | 'dark';
   bridgeUrl?: string;
+  language?: LanguageId;
+  stdin?: string;
+  onRunCommand?: (stdinOverride?: string) => void;
+  onSetStdin?: (next: string) => void;
+  onChangeLanguage?: (lang: LanguageId) => void;
+  onOpenSetup?: () => void;
   onClose?: () => void;
 }
 
@@ -19,6 +27,8 @@ interface TermTab {
   id: number;
   name: string;
 }
+
+type TermMode = 'connecting' | 'os' | 'browser';
 
 const DARK_THEME = {
   background: '#111113',
@@ -50,6 +60,16 @@ const LIGHT_THEME = {
   white: '#fafafa',
 };
 
+function isLocalHost(): boolean {
+  const h = window.location.hostname;
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+}
+
+function shouldAttemptOsWs(bridgeUrl?: string): boolean {
+  if (bridgeUrl && bridgeUrl.trim()) return true;
+  return isLocalHost();
+}
+
 function getWsUrl(bridgeUrl?: string): string {
   if (bridgeUrl && bridgeUrl.trim()) {
     const clean = bridgeUrl.trim().replace(/\/+$/, '');
@@ -59,11 +79,29 @@ function getWsUrl(bridgeUrl?: string): string {
   return `${proto}//${window.location.host}/api/term`;
 }
 
+function normalizeLangAlias(raw: string): LanguageId | null {
+  const s = raw.toLowerCase();
+  if (s === 'c') return 'c';
+  if (s === 'cpp' || s === 'c++' || s === 'cc') return 'cpp';
+  if (s === 'java') return 'java';
+  if (s === 'js' || s === 'javascript' || s === 'node') return 'javascript';
+  if (s === 'py' || s === 'python' || s === 'python3') return 'python';
+  return null;
+}
+
 interface SingleXtermProps {
   id: number;
   active: boolean;
   theme: 'light' | 'dark';
   bridgeUrl?: string;
+  attemptKey: number;
+  language: LanguageId;
+  stdin: string;
+  onModeChange: (id: number, mode: TermMode) => void;
+  onRunCommand?: (stdinOverride?: string) => void;
+  onSetStdin?: (next: string) => void;
+  onChangeLanguage?: (lang: LanguageId) => void;
+  onOpenSetup?: () => void;
   registerHandlers: (id: number, handlers: { send: (cmd: string) => void; write: (text: string) => void }) => void;
 }
 
@@ -72,12 +110,22 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
   active,
   theme,
   bridgeUrl,
+  attemptKey,
+  language,
+  stdin,
+  onModeChange,
+  onRunCommand,
+  onSetStdin,
+  onChangeLanguage,
+  onOpenSetup,
   registerHandlers,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const propsRef = useRef({ language, stdin, onRunCommand, onSetStdin, onChangeLanguage, onOpenSetup });
+  propsRef.current = { language, stdin, onRunCommand, onSetStdin, onChangeLanguage, onOpenSetup };
 
   useEffect(() => {
     const container = hostRef.current;
@@ -97,44 +145,217 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
     termRef.current = term;
     fitRef.current = fitAddon;
 
-    const ws = new WebSocket(getWsUrl(bridgeUrl));
-    wsRef.current = ws;
+    let mode: TermMode = 'connecting';
+    let osOpened = false;
+    let inputBuf = '';
+    const history: string[] = [];
+    let histIdx = -1;
+    let disposed = false;
 
+    const prompt = () => {
+      term.write('\r\n\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ');
+    };
+
+    const printBrowserBanner = (reason?: string) => {
+      if (disposed || mode === 'browser') return;
+      mode = 'browser';
+      onModeChange(id, 'browser');
+      term.writeln('\x1b[36mCFlow Browser Terminal\x1b[0m \x1b[90m(zero setup · works on Windows/Mac/Linux/Android)\x1b[0m');
+      if (reason) term.writeln(`\x1b[90m${reason}\x1b[0m`);
+      term.writeln('\x1b[90mCommands: \x1b[0mrun [stdin] \x1b[90m|\x1b[0m stdin <vals> \x1b[90m|\x1b[0m lang <c|cpp|java|js|py> \x1b[90m|\x1b[0m status \x1b[90m|\x1b[0m setup \x1b[90m|\x1b[0m clear \x1b[90m|\x1b[0m help');
+      term.write('\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ');
+    };
+
+    const execBrowserCommand = (raw: string) => {
+      const cmd = raw.trim();
+      const { language: curLang, stdin: curStdin, onRunCommand: runCb, onSetStdin: stdinCb, onChangeLanguage: langCb, onOpenSetup: setupCb } = propsRef.current;
+      if (!cmd) {
+        prompt();
+        return;
+      }
+      history.push(cmd);
+      histIdx = history.length;
+
+      const lower = cmd.toLowerCase();
+      if (lower === 'clear' || lower === 'cls') {
+        term.clear();
+        term.write('\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ');
+        return;
+      }
+      if (lower === 'help' || lower === '?') {
+        term.writeln('\r\n\x1b[1mAvailable Browser Terminal commands:\x1b[0m');
+        term.writeln('  \x1b[36mrun [values]\x1b[0m      Run the current code (optionally with stdin values)');
+        term.writeln('  \x1b[36mstdin <values>\x1b[0m    Save input values for scanf / cin / input()');
+        term.writeln('  \x1b[36mlang <name>\x1b[0m       Switch language: c, cpp, java, js, py');
+        term.writeln('  \x1b[36mstatus\x1b[0m            Show active runtime & bridge status');
+        term.writeln('  \x1b[36msetup\x1b[0m             Open Python & local OS Terminal install guide');
+        term.writeln('  \x1b[36mclear\x1b[0m             Clear the terminal screen');
+        term.writeln('\x1b[90mTip: Typing plain numbers like "5 10" saves them as stdin and runs!\x1b[0m');
+        prompt();
+        return;
+      }
+      if (lower === 'status') {
+        term.writeln(`\r\nMode:     \x1b[36mBrowser Mode\x1b[0m (no local OS bridge connected)`);
+        term.writeln(`Language: \x1b[32m${curLang}\x1b[0m`);
+        term.writeln(`Stdin:    ${curStdin ? JSON.stringify(curStdin) : '\x1b[90m(empty)\x1b[0m'}`);
+        term.writeln(`Tip:      Type \x1b[36msetup\x1b[0m to install Python & unlock the full OS shell.`);
+        prompt();
+        return;
+      }
+      if (lower === 'setup' || lower === 'install' || lower === 'install-python' || lower === 'python') {
+        term.writeln('\r\n\x1b[33mOpening OS Terminal & Python Setup Guide...\x1b[0m');
+        setupCb?.();
+        prompt();
+        return;
+      }
+      if (lower === 'run' || lower.startsWith('run ')) {
+        const arg = cmd.slice(3).trim();
+        if (arg) {
+          stdinCb?.(arg);
+          term.writeln(`\r\n\x1b[90mRunning ${curLang} with stdin: ${arg}\x1b[0m`);
+          runCb?.(arg);
+        } else {
+          term.writeln(`\r\n\x1b[90mRunning ${curLang}...\x1b[0m`);
+          runCb?.();
+        }
+        return;
+      }
+      if (lower.startsWith('stdin ')) {
+        const val = cmd.slice(6).trim();
+        stdinCb?.(val);
+        term.writeln(`\r\n\x1b[32mSaved stdin:\x1b[0m ${val || '(empty)'}`);
+        prompt();
+        return;
+      }
+      if (lower.startsWith('lang ')) {
+        const target = normalizeLangAlias(cmd.slice(5).trim());
+        if (target) {
+          langCb?.(target);
+          term.writeln(`\r\n\x1b[32mSwitched language to ${target}\x1b[0m`);
+        } else {
+          term.writeln('\r\n\x1b[31mUnknown language. Use: c, cpp, java, js, py\x1b[0m');
+        }
+        prompt();
+        return;
+      }
+      // If user types bare numeric/value input (e.g. "6" or "10 20"), treat it as stdin & run!
+      if (/^[-+]?\d+(?:\s+[-+]?\d+)*$/.test(cmd)) {
+        stdinCb?.(cmd);
+        term.writeln(`\r\n\x1b[90mUsing stdin "${cmd}" and running ${curLang}...\x1b[0m`);
+        runCb?.(cmd);
+        return;
+      }
+      term.writeln(`\r\n\x1b[33mUnknown browser command:\x1b[0m ${cmd}`);
+      term.writeln('\x1b[90mType \x1b[0mhelp\x1b[90m for commands, or \x1b[0msetup\x1b[90m to connect a real OS terminal.\x1b[0m');
+      prompt();
+    };
+
+    let ws: WebSocket | null = null;
     const sendResize = () => {
       try {
         fitAddon.fit();
-        if (ws.readyState === WebSocket.OPEN) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
         }
       } catch {}
     };
 
-    ws.onopen = () => {
-      sendResize();
-    };
-    ws.onmessage = (evt) => {
-      term.write(typeof evt.data === 'string' ? evt.data : '');
-    };
-    ws.onerror = () => {
-      term.writeln('\r\n\x1b[33m[Could not connect to local OS PTY bridge — start `npm start` on desktop]\x1b[0m');
-    };
-    ws.onclose = () => {
-      term.writeln('\r\n\x1b[90m[Terminal session closed]\x1b[0m');
-    };
+    // Only attempt WebSocket PTY when on localhost or explicit custom bridgeUrl
+    if (shouldAttemptOsWs(bridgeUrl)) {
+      onModeChange(id, 'connecting');
+      try {
+        ws = new WebSocket(getWsUrl(bridgeUrl));
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          osOpened = true;
+          mode = 'os';
+          onModeChange(id, 'os');
+          sendResize();
+        };
+        ws.onmessage = (evt) => {
+          term.write(typeof evt.data === 'string' ? evt.data : '');
+        };
+        ws.onerror = () => {
+          if (!osOpened) printBrowserBanner('Local OS bridge not detected — switched cleanly to Browser Mode.');
+        };
+        ws.onclose = () => {
+          if (disposed) return;
+          if (!osOpened) {
+            printBrowserBanner('Local OS bridge not running — switched cleanly to Browser Mode.');
+          } else {
+            term.writeln('\r\n\x1b[90m[OS terminal session closed]\x1b[0m');
+          }
+        };
+      } catch {
+        printBrowserBanner('Using Browser Mode (local OS bridge unavailable).');
+      }
+    } else {
+      // Static remote host (Netlify / HTTPS) — instant zero-error Browser Mode!
+      printBrowserBanner('Hosted on web — real OS shells require running locally (type "setup").');
+    }
 
     term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      if (mode === 'os' && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(data);
+        return;
+      }
+      if (mode !== 'browser') return;
+
+      // Handle interactive line editing in Browser Mode
+      if (data === '\r' || data === '\n') {
+        const line = inputBuf;
+        inputBuf = '';
+        execBrowserCommand(line);
+      } else if (data === '\x7f' || data === '\b') {
+        if (inputBuf.length > 0) {
+          inputBuf = inputBuf.slice(0, -1);
+          term.write('\b \b');
+        }
+      } else if (data === '\x03') {
+        inputBuf = '';
+        term.write('^C');
+        prompt();
+      } else if (data === '\x0c') {
+        term.clear();
+        term.write('\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ' + inputBuf);
+      } else if (data === '\x1b[A') {
+        // Arrow Up
+        if (history.length > 0 && histIdx > 0) {
+          histIdx--;
+          while (inputBuf.length > 0) { term.write('\b \b'); inputBuf = inputBuf.slice(0, -1); }
+          inputBuf = history[histIdx];
+          term.write(inputBuf);
+        }
+      } else if (data === '\x1b[B') {
+        // Arrow Down
+        if (histIdx < history.length) {
+          histIdx++;
+          while (inputBuf.length > 0) { term.write('\b \b'); inputBuf = inputBuf.slice(0, -1); }
+          inputBuf = history[histIdx] ?? '';
+          term.write(inputBuf);
+        }
+      } else if (data >= ' ' && data !== '\x7f') {
+        inputBuf += data;
+        term.write(data);
+      }
     });
 
     registerHandlers(id, {
       send: (cmd: string) => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (mode === 'os' && ws && ws.readyState === WebSocket.OPEN) {
           ws.send(cmd + '\r');
           term.focus();
+        } else {
+          term.writeln(`\r\n\x1b[90m$ ${cmd}\x1b[0m`);
+          execBrowserCommand(cmd);
         }
       },
       write: (text: string) => {
         term.write(text);
+        if (mode === 'browser' && text.endsWith('\n')) {
+          term.write('\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ');
+        }
       },
     });
 
@@ -145,11 +366,12 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
     setTimeout(sendResize, 60);
 
     return () => {
+      disposed = true;
       ro.disconnect();
-      try { ws.close(); } catch {}
+      try { ws?.close(); } catch {}
       term.dispose();
     };
-  }, [id, bridgeUrl]);
+  }, [id, bridgeUrl, attemptKey]);
 
   // Update theme live without restarting shell session!
   useEffect(() => {
@@ -184,14 +406,20 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
 };
 
 export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps>(
-  ({ theme, bridgeUrl, onClose }, ref) => {
-    const [tabs, setTabs] = useState<TermTab[]>([{ id: 1, name: 'bash 1' }]);
+  ({ theme, bridgeUrl, language = 'c', stdin = '', onRunCommand, onSetStdin, onChangeLanguage, onOpenSetup, onClose }, ref) => {
+    const [tabs, setTabs] = useState<TermTab[]>([{ id: 1, name: 'term 1' }]);
     const [activeId, setActiveId] = useState(1);
     const [nextId, setNextId] = useState(2);
+    const [modes, setModes] = useState<Record<number, TermMode>>({});
+    const [attemptKey, setAttemptKey] = useState(0);
     const handlersRef = useRef<Map<number, { send: (cmd: string) => void; write: (text: string) => void }>>(new Map());
 
     const registerHandlers = (id: number, handlers: { send: (cmd: string) => void; write: (text: string) => void }) => {
       handlersRef.current.set(id, handlers);
+    };
+
+    const handleModeChange = (id: number, mode: TermMode) => {
+      setModes((prev) => (prev[id] === mode ? prev : { ...prev, [id]: mode }));
     };
 
     useImperativeHandle(ref, () => ({
@@ -203,12 +431,17 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
         const h = handlersRef.current.get(activeId) ?? handlersRef.current.values().next().value;
         h?.write(text);
       },
+      reconnect: () => {
+        setAttemptKey((k) => k + 1);
+      },
     }));
+
+    const activeMode: TermMode = modes[activeId] ?? 'browser';
 
     const addTab = () => {
       const id = nextId;
       setNextId((n) => n + 1);
-      setTabs((prev) => [...prev, { id, name: `bash ${id}` }]);
+      setTabs((prev) => [...prev, { id, name: `term ${id}` }]);
       setActiveId(id);
     };
 
@@ -224,7 +457,7 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
     };
 
     return (
-      <section className="pane terminal-pane" aria-label="Real OS Terminal">
+      <section className="pane terminal-pane" aria-label="Integrated Terminal">
         <div className="pane-header term-bar">
           <div className="terminal-tabs" role="tablist">
             {tabs.map((t) => (
@@ -236,7 +469,7 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
                 onClick={() => setActiveId(t.id)}
               >
                 <Icon name="terminal" size={13} />
-                <span>{t.name}</span>
+                <span>{modes[t.id] === 'os' ? `os ${t.id}` : t.name}</span>
                 <button
                   type="button"
                   className="term-tab-close"
@@ -254,14 +487,30 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
               type="button"
               className="clay-icon-btn xs"
               onClick={addTab}
-              title="New OS Terminal (+)"
+              title="New Terminal (+)"
               aria-label="New terminal"
             >
               <Icon name="add" size={15} />
             </button>
           </div>
 
-          <div className="pane-actions">
+          <div className="pane-actions term-actions">
+            <span
+              className={`term-mode-badge ${activeMode === 'os' ? 'is-os' : 'is-browser'}`}
+              title={activeMode === 'os' ? 'Connected to real OS PTY shell' : 'Zero-setup in-browser terminal'}
+            >
+              {activeMode === 'os' ? 'OS Terminal' : activeMode === 'connecting' ? 'Connecting…' : 'Browser Mode'}
+            </span>
+            {activeMode === 'browser' && onOpenSetup && (
+              <button
+                type="button"
+                className="term-setup-btn"
+                onClick={onOpenSetup}
+                title="How to install Python & connect a real OS terminal"
+              >
+                Setup OS
+              </button>
+            )}
             {onClose && (
               <button type="button" className="clay-icon-btn xs" onClick={onClose} title="Hide terminal">
                 <Icon name="close" size={14} />
@@ -278,6 +527,14 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
               active={t.id === activeId}
               theme={theme}
               bridgeUrl={bridgeUrl}
+              attemptKey={attemptKey}
+              language={language}
+              stdin={stdin}
+              onModeChange={handleModeChange}
+              onRunCommand={onRunCommand}
+              onSetStdin={onSetStdin}
+              onChangeLanguage={onChangeLanguage}
+              onOpenSetup={onOpenSetup}
               registerHandlers={registerHandlers}
             />
           ))}

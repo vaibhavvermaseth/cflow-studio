@@ -17,9 +17,11 @@ export interface Token {
 
 const KEYWORDS = new Set([
   'int', 'long', 'short', 'char', 'float', 'double', 'void', 'unsigned', 'signed',
+  'bool', '_Bool', 'size_t', 'ssize_t',
+  'int8_t', 'int16_t', 'int32_t', 'int64_t', 'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t',
   'const', 'static', 'struct', 'typedef', 'sizeof',
   'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default',
-  'break', 'continue', 'return', 'NULL',
+  'break', 'continue', 'return', 'NULL', 'true', 'false',
 ]);
 
 const MULTI_OPS = [

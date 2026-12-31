@@ -520,7 +520,7 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
   };
 
   let guardCounter = 0;
-  const maxGuards = collectSteps ? 12000 : 80000;
+  const maxGuards = collectSteps ? 60000 : 250000;
 
   const evalExpr = (expr: ExprNode): CVal => {
     if (++guardCounter > maxGuards) {
@@ -672,6 +672,11 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
             case '*=': result = { kind: 'num', num: cur.num * rhs.num, isFloat }; break;
             case '/=': result = { kind: 'num', num: isFloat ? cur.num / rhs.num : Math.trunc(cur.num / rhs.num), isFloat }; break;
             case '%=': result = { kind: 'num', num: Math.trunc(cur.num) % Math.trunc(rhs.num) }; break;
+            case '&=': result = { kind: 'num', num: Math.trunc(cur.num) & Math.trunc(rhs.num) }; break;
+            case '|=': result = { kind: 'num', num: Math.trunc(cur.num) | Math.trunc(rhs.num) }; break;
+            case '^=': result = { kind: 'num', num: Math.trunc(cur.num) ^ Math.trunc(rhs.num) }; break;
+            case '<<=': result = { kind: 'num', num: Math.trunc(cur.num) << Math.trunc(rhs.num) }; break;
+            case '>>=': result = { kind: 'num', num: Math.trunc(cur.num) >> Math.trunc(rhs.num) }; break;
           }
         }
         bumpOp(ops, 'assignments');
@@ -737,7 +742,7 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
               ? Math.max(4, Math.trunc(evalExpr(expr.args[0]).num))
               : Math.max(4, Math.trunc(evalExpr(expr.args[0]).num) * Math.trunc(evalExpr(expr.args[1]).num));
           const id = nextHeapId++;
-          const count = Math.max(1, Math.min(256, Math.floor(bytes / 4)));
+          const count = Math.max(1, Math.min(4096, Math.floor(bytes / 4)));
           heaps.set(id, { id, bytes, elemBytes: 4, values: new Array(count).fill(0), freed: false });
           bumpOp(ops, 'memoryOps');
           updatePeaks();
@@ -755,7 +760,39 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
           return { kind: 'num', num: 0 };
         }
         if (callee === 'sqrt') return { kind: 'num', num: Math.sqrt(evalExpr(expr.args[0]).num), isFloat: true };
-        if (callee === 'abs') return { kind: 'num', num: Math.abs(evalExpr(expr.args[0]).num) };
+        if (callee === 'abs' || callee === 'labs' || callee === 'llabs') return { kind: 'num', num: Math.abs(evalExpr(expr.args[0]).num) };
+        if (callee === 'fabs') return { kind: 'num', num: Math.abs(evalExpr(expr.args[0]).num), isFloat: true };
+        if (callee === 'pow') return { kind: 'num', num: Math.pow(evalExpr(expr.args[0]).num, evalExpr(expr.args[1]).num), isFloat: true };
+        if (callee === 'floor') return { kind: 'num', num: Math.floor(evalExpr(expr.args[0]).num) };
+        if (callee === 'ceil') return { kind: 'num', num: Math.ceil(evalExpr(expr.args[0]).num) };
+        if (callee === 'round') return { kind: 'num', num: Math.round(evalExpr(expr.args[0]).num) };
+        if (callee === 'fmax' || callee === 'max') return { kind: 'num', num: Math.max(...expr.args.map((a) => evalExpr(a).num)) };
+        if (callee === 'fmin' || callee === 'min') return { kind: 'num', num: Math.min(...expr.args.map((a) => evalExpr(a).num)) };
+        if (callee === 'log') return { kind: 'num', num: Math.log(evalExpr(expr.args[0]).num), isFloat: true };
+        if (callee === 'log2') return { kind: 'num', num: Math.log2(evalExpr(expr.args[0]).num), isFloat: true };
+        if (callee === 'sin') return { kind: 'num', num: Math.sin(evalExpr(expr.args[0]).num), isFloat: true };
+        if (callee === 'cos') return { kind: 'num', num: Math.cos(evalExpr(expr.args[0]).num), isFloat: true };
+        if (callee === 'tan') return { kind: 'num', num: Math.tan(evalExpr(expr.args[0]).num), isFloat: true };
+        if (callee === 'isdigit') { const c = Math.trunc(evalExpr(expr.args[0]).num); return { kind: 'num', num: c >= 48 && c <= 57 ? 1 : 0 }; }
+        if (callee === 'isalpha') { const c = Math.trunc(evalExpr(expr.args[0]).num); return { kind: 'num', num: (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ? 1 : 0 }; }
+        if (callee === 'isspace') { const c = Math.trunc(evalExpr(expr.args[0]).num); return { kind: 'num', num: [9, 10, 11, 12, 13, 32].includes(c) ? 1 : 0 }; }
+        if (callee === 'toupper') { const c = Math.trunc(evalExpr(expr.args[0]).num); return { kind: 'num', num: c >= 97 && c <= 122 ? c - 32 : c }; }
+        if (callee === 'tolower') { const c = Math.trunc(evalExpr(expr.args[0]).num); return { kind: 'num', num: c >= 65 && c <= 90 ? c + 32 : c }; }
+        if (callee === 'rand') return { kind: 'num', num: Math.floor(Math.random() * 32767) };
+        if (callee === 'srand') return { kind: 'num', num: 0 };
+        if (callee === 'atoi') { const s = evalExpr(expr.args[0]).str ?? '0'; return { kind: 'num', num: parseInt(s, 10) || 0 }; }
+        if (callee === 'strlen') {
+          const arg0 = expr.args[0];
+          if (arg0?.kind === 'Identifier') {
+            const found = lookupVar(arg0.name);
+            if (found?.cell.arrayValues) {
+              const nulIdx = found.cell.arrayValues.indexOf(0);
+              return { kind: 'num', num: nulIdx >= 0 ? nulIdx : found.cell.arrayValues.length };
+            }
+          }
+          const s = arg0 ? evalExpr(arg0).str ?? '' : '';
+          return { kind: 'num', num: s.length };
+        }
 
         // User-defined function
         const fnDef = funcs.get(callee);
@@ -778,7 +815,7 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
       if (isArr) {
         let count = 0;
         if (d.arraySize) {
-          count = Math.max(0, Math.min(256, Math.trunc(evalExpr(d.arraySize).num)));
+          count = Math.max(0, Math.min(4096, Math.trunc(evalExpr(d.arraySize).num)));
         } else if (d.initList) {
           count = d.initList.length;
         }
@@ -1054,8 +1091,8 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
     callLine: number,
     argExprs?: ExprNode[]
   ): CVal => {
-    if (frames.length > 40) {
-      throw new Error('Stack overflow protection triggered (recursion depth > 40).');
+    if (frames.length > 256) {
+      throw new Error('Stack overflow protection triggered (recursion depth > 256).');
     }
     const parentFrame = frames[frames.length - 1];
     const argsStr = argVals
@@ -1164,6 +1201,45 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
   };
 
   try {
+    // Initialize global variables and arrays before entering main()
+    for (const g of program.globals) {
+      for (const d of g.declarations) {
+        const elemBytes = typeSizeBytes(g.baseType, d.pointerDepth);
+        const isArr = !!(d.arraySize || d.isUnsizedArray);
+        let arrayValues: number[] | undefined;
+        let bytes = elemBytes;
+        let initVal: CVal = { kind: 'num', num: 0, isFloat: g.baseType === 'float' || g.baseType === 'double' };
+        if (isArr) {
+          let count = 0;
+          if (d.arraySize) count = Math.max(0, Math.min(4096, Math.trunc(evalExpr(d.arraySize).num)));
+          else if (d.initList) count = d.initList.length;
+          arrayValues = new Array(count).fill(0);
+          if (d.initList) {
+            for (let k = 0; k < Math.min(d.initList.length, count); k++) {
+              arrayValues[k] = evalExpr(d.initList[k]).num;
+            }
+          }
+          bytes = Math.max(elemBytes, count * elemBytes);
+        } else if (d.init) {
+          initVal = evalExpr(d.init);
+        }
+        const addr = nextAddr;
+        nextAddr += bytes;
+        globalVars.set(d.name, {
+          name: d.name,
+          type: `${g.baseType}${'*'.repeat(d.pointerDepth)}${isArr ? `[${arrayValues?.length ?? 0}]` : ''}`,
+          baseType: g.baseType,
+          pointerDepth: d.pointerDepth,
+          isArray: isArr,
+          arrayValues,
+          value: coerce(initVal, g.baseType, d.pointerDepth),
+          bytes,
+          address: addr,
+          changed: false,
+        });
+      }
+    }
+
     const ret = callFunction(mainFn, [], mainFn.line);
     exitCode = Math.trunc(ret.num);
     recordStep('end', mainFn.endLine, 'end', `Program finished with exit code ${exitCode}. Peak memory: ${peakBytes} B, Total ops: ${ops.total}.`, {

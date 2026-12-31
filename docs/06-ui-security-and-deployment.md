@@ -36,8 +36,8 @@ Because the optional desktop bridge runs real OS compilers, saves files, and spa
 | Live VS Code Colored Editor & Auto-Format | Yes | Yes |
 | Big-O Growth Curves & Compare Mode | Yes | Yes |
 | Offline Android PWA Install | Yes | Yes |
-| Real OS `bash` Terminal (`xterm.js` + PTY) | Yes | Local bridge only |
-| Real `gcc`, `g++`, `gdb`, `python3`, `node`, `java` | Yes | Local bridge only |
+| Real OS Terminal (`bash` PTY on Linux/Mac, `powershell.exe` on Windows) | Yes | Auto-fallback **`Browser Mode`** |
+| Real `gcc`, `g++`, `gdb`, `python`, `node`, `java` | Yes | Local bridge only (JS uses Web Worker sandbox) |
 | Direct Save-to-Disk API | Yes | Browser Download fallback |
 
 ## 4. Custom Domains Later

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CodePane } from './components/CodePane';
 import { CompareView } from './components/CompareView';
 import { ComplexityPane } from './components/ComplexityPane';
+import { DesktopSetupModal } from './components/DesktopSetupModal';
 import { FlowchartPane } from './components/FlowchartPane';
 import { Icon } from './components/Icon';
 import { MemoryPane } from './components/MemoryPane';
@@ -109,6 +110,7 @@ export const App: React.FC = () => {
   const [theme, setTheme] = useState<'light' | 'dark'>(loadTheme);
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [savedPath, setSavedPath] = useState<string>('');
   const [gccStatus, setGccStatus] = useState<GCCBridgeStatus>({ available: false });
@@ -295,8 +297,11 @@ export const App: React.FC = () => {
 
       // Give WebSocket PTY a moment to connect if Terminal was just opened
       setTimeout(() => termHandleRef.current?.sendCommand(cmd), 380);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Could not run in terminal');
+    } catch {
+      // No local OS bridge running — run cleanly in Browser Mode terminal instead!
+      setTerminalOpen(true);
+      await runSimulation(code, settings.stdin, language, true);
+      setNotice('Ran in Browser Mode terminal (click "Setup OS" for a real local shell).');
     }
   };
 
@@ -495,6 +500,16 @@ export const App: React.FC = () => {
         ref={termHandleRef}
         theme={theme}
         bridgeUrl={settings.bridgeUrl}
+        language={language}
+        stdin={settings.stdin}
+        onRunCommand={(stdinOverride) => {
+          const nextIn = stdinOverride !== undefined ? stdinOverride : settings.stdin;
+          if (stdinOverride !== undefined) saveSettings({ ...settings, stdin: stdinOverride });
+          runSimulation(code, nextIn, language, true);
+        }}
+        onSetStdin={(next) => saveSettings({ ...settings, stdin: next })}
+        onChangeLanguage={(lang) => handleLanguageChange(lang)}
+        onOpenSetup={() => setSetupOpen(true)}
         onClose={() => setTerminalOpen(false)}
       />
     );
@@ -846,6 +861,16 @@ export const App: React.FC = () => {
       )}
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} settings={settings} onChange={saveSettings} gccStatus={gccStatus} onRecheckGCC={recheckGCC} />
+
+      {setupOpen && (
+        <DesktopSetupModal
+          onClose={() => setSetupOpen(false)}
+          onRetryConnection={() => {
+            recheckGCC();
+            termHandleRef.current?.reconnect();
+          }}
+        />
+      )}
 
       <TutorialOverlay open={tutorialOpen} stepIndex={tutorialStep} onStepChange={applyTutorialStep} onClose={() => { setTutorialOpen(false); setLeftOpen(false); setRightOpen(false); }} />
     </div>

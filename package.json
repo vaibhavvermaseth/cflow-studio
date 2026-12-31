@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host --port 4173",
     "bridge": "node server/gcc-bridge.mjs",
-    "start": "bash scripts/start.sh",
+    "start": "node scripts/start.mjs",
     "test": "node scripts/verify.mjs"
   },
   "dependencies": {

@@ -31,11 +31,11 @@ function convertCoutLine(line: string): string {
 }
 
 function convertJavaPrintLine(line: string): string {
-  const m = line.match(/^(\s*)System\.out\.(println|print)\s*\((.*)\)\s*;(\s*)$/);
+  const m = line.match(/^(.*?)System\.out\.(println|print)\s*\((.*)\)\s*;(\s*)$/);
   if (!m) return line;
-  const [, indent, fn, inner, tail] = m;
+  const [, prefix, fn, inner, tail] = m;
   const newline = fn === 'println' ? '\\n' : '';
-  if (!inner.trim()) return `${indent}printf("${newline}");${tail}`;
+  if (!inner.trim()) return `${prefix}printf("${newline}");${tail}`;
   // Split top-level '+' concat outside quotes
   const parts: string[] = [];
   let buf = '';
@@ -63,7 +63,7 @@ function convertJavaPrintLine(line: string): string {
     }
   }
   const argStr = args.length > 0 ? `, ${args.join(', ')}` : '';
-  return `${indent}printf("${fmt}${newline}"${argStr});${tail}`;
+  return `${prefix}printf("${fmt}${newline}"${argStr});${tail}`;
 }
 
 function convertJsLogLine(line: string): string {
@@ -112,13 +112,26 @@ function convertJsLogLine(line: string): string {
   return `${indent}printf("${fmtParts.join(' ')}\\n"${argStr});${tail}`;
 }
 
+function convertCinLine(line: string): string {
+  const m = line.match(/^(\s*)cin\s*>>(.+);(\s*)$/);
+  if (!m) return line;
+  const [, indent, rest, tail] = m;
+  const vars = rest.split('>>').map((p) => p.trim()).filter(Boolean);
+  if (vars.length === 0) return line;
+  const fmt = vars.map(() => '%d').join(' ');
+  const args = vars.map((v) => `&${v}`).join(', ');
+  return `${indent}scanf("${fmt}", ${args});${tail}`;
+}
+
 export function transpileCppToC(source: string): string {
   return source
     .replace(/\r\n/g, '\n')
     .split('\n')
     .map((line) => {
       const trimmed = line.trim();
-      if (/^#\s*include\s*<iostream>/.test(trimmed)) return '#include <stdio.h>';
+      if (/^#\s*include\s*<(?:iostream|vector|algorithm|cmath|string|cstring|climits|limits|map|set|queue|stack|bits\/stdc\+\+\.h)>/.test(trimmed)) {
+        return trimmed.includes('iostream') ? '#include <stdio.h>' : '';
+      }
       if (/^using\s+namespace\s+std\s*;/.test(trimmed)) return '';
       let out = line
         .replace(/\bstd::/g, '')
@@ -126,6 +139,7 @@ export function transpileCppToC(source: string): string {
         .replace(/\btrue\b/g, '1')
         .replace(/\bfalse\b/g, '0')
         .replace(/\bnullptr\b/g, 'NULL');
+      out = convertCinLine(out);
       out = convertCoutLine(out);
       return out;
     })
@@ -163,6 +177,8 @@ export function transpileJavaToC(source: string): string {
         .replace(/\bboolean\b/g, 'int')
         .replace(/\btrue\b/g, '1')
         .replace(/\bfalse\b/g, '0')
+        .replace(/\bMath\.(floor|ceil|round|abs|max|min|sqrt|pow)\s*\(/g, '$1(')
+        .replace(/\bint\s*\[\s*\]\s*([A-Za-z_]\w*)\s*=\s*new\s+int\s*\[\s*([^\]]+)\s*\]\s*;/g, 'int $1[$2];')
         .replace(/\bint\s*\[\s*\]\s*([A-Za-z_]\w*)\s*=/g, 'int $1[] =');
       out = convertJavaPrintLine(out);
       return out;
@@ -207,13 +223,17 @@ export function transpileJavaScriptToC(source: string): string {
     const arrMatch = out.match(/^(\s*)(?:let|const|var)\s+([A-Za-z_]\w*)\s*=\s*\[([^\]]*)\]\s*;?/);
     if (arrMatch) {
       const [, ind, name, items] = arrMatch;
-      return `${ind}int ${name}[] = {${items}};`;
+      const count = items.trim() ? items.split(',').length : 0;
+      return `${ind}int ${name}[] = {${items}}; int __len_${name} = ${count};`;
     }
 
     // Scalar declarations: let n = 6; / for (let i = 0; ...)
     out = out.replace(/^(\s*)(?:let|const|var)\s+/, '$1int ');
     out = out.replace(/\bfor\s*\(\s*(?:let|const|var)\s+/g, 'for (int ');
     out = out.replace(/===/g, '==').replace(/!==/g, '!=');
+    out = out.replace(/\bMath\.(floor|ceil|round|abs|max|min|sqrt|pow)\s*\(/g, '$1(');
+    out = out.replace(/\bparseInt\s*\(([^,)]+)(?:,\s*10)?\s*\)/g, '(int)($1)');
+    out = out.replace(/\b([A-Za-z_]\w*)\.length\b/g, '__len_$1');
     out = out.replace(/\btrue\b/g, '1').replace(/\bfalse\b/g, '0');
     out = convertJsLogLine(out);
 
@@ -293,13 +313,13 @@ export function transpilePythonToC(source: string): string {
     }
 
     // for i in range(...):
-    const forM = trimmed.match(/^for\s+([A-Za-z_]\w*)\s+in\s+range\s*\(([^)]+)\)\s*:/);
+    const forM = trimmed.match(/^for\s+([A-Za-z_]\w*)\s+in\s+range\s*\((.+)\)\s*:$/);
     if (forM) {
       const [, ivar, argsRaw] = forM;
-      const args = argsRaw.split(',').map((a) => a.trim());
-      const start = args.length >= 2 ? args[0] : '0';
-      const stop = args.length >= 2 ? args[1] : args[0];
-      const step = args.length >= 3 ? args[2] : '1';
+      const args = splitTopArgs(argsRaw);
+      const start = args.length >= 2 ? pyExprToC(args[0]) : '0';
+      const stop = args.length >= 2 ? pyExprToC(args[1]) : pyExprToC(args[0]);
+      const step = args.length >= 3 ? pyExprToC(args[2]) : '1';
       vars().add(ivar);
       target().push(`${pad}for (int ${ivar} = ${start}; ${ivar} < ${stop}; ${ivar} += ${step}) {`);
       indentStack.push(leadSpaces + 4);
@@ -472,6 +492,9 @@ function pyExprToC(expr: string): string {
     .replace(/\band\b/g, '&&')
     .replace(/\bor\b/g, '||')
     .replace(/\bnot\s+/g, '!')
+    .replace(/\blen\s*\(\s*([A-Za-z_]\w*)\s*\)/g, '__len_$1')
+    .replace(/\bint\s*\(([^)]+)\)/g, '(int)($1)')
+    .replace(/([A-Za-z0-9_)]+)\s*\*\*\s*([A-Za-z0-9_(]+)/g, 'pow($1, $2)')
     .replace(/\/\//g, '/');
 }
 

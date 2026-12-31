@@ -16,6 +16,8 @@ Welcome! This `docs/` folder explains **why CFlow Studio was built**, **what eve
    A worked walkthrough comparing **Iterative Fibonacci (`O(n)` time, `O(1)` space)** vs **Recursive Fibonacci (`O(2ⁿ)` time, `O(n)` space)**.
 6. **[Chapter 6 — UI Craft, Security & Deployment](./06-ui-security-and-deployment.md)**  
    How the interface was refined away from generic templates, how the local terminal is secured, and how GitHub + Netlify hosting work.
+7. **[Chapter 7 — Cross-Platform Terminal, Windows Support & Large Code](./07-cross-platform-terminal-and-large-code.md)**  
+   How Browser Mode auto-fallback, native Windows bridge support, the Python Setup Guide, the sandboxed JS Web Worker, and the upgraded offline compiler work.
 
 ## Word Document Copy
 

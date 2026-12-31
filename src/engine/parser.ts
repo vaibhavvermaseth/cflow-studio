@@ -173,7 +173,10 @@ export interface ParseResult {
 }
 
 const TYPE_KEYWORDS = new Set([
-  'int', 'long', 'short', 'char', 'float', 'double', 'void', 'unsigned', 'signed', 'const', 'static',
+  'int', 'long', 'short', 'char', 'float', 'double', 'void', 'unsigned', 'signed',
+  'bool', '_Bool', 'size_t', 'ssize_t',
+  'int8_t', 'int16_t', 'int32_t', 'int64_t', 'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t',
+  'const', 'static',
 ]);
 
 const ASSIGN_OPS = new Set([
@@ -218,10 +221,10 @@ export function parseC(source: string): ParseResult {
     if (parts.length === 0) return 'int';
     if (parts.includes('double')) return 'double';
     if (parts.includes('float')) return 'float';
-    if (parts.includes('char')) return 'char';
+    if (parts.includes('char') || parts.includes('int8_t') || parts.includes('uint8_t')) return 'char';
     if (parts.includes('void')) return 'void';
-    if (parts.includes('long')) return 'long';
-    if (parts.includes('short')) return 'short';
+    if (parts.includes('long') || parts.includes('size_t') || parts.includes('ssize_t') || parts.includes('int64_t') || parts.includes('uint64_t')) return 'long';
+    if (parts.includes('short') || parts.includes('int16_t') || parts.includes('uint16_t')) return 'short';
     return 'int';
   };
 
@@ -251,6 +254,18 @@ export function parseC(source: string): ParseResult {
       }
 
       const startLine = peek().line;
+      // Gracefully skip typedef / struct forward definitions so complex files keep parsing
+      if (peek().value === 'typedef' || peek().value === 'struct') {
+        advance();
+        let depth = 0;
+        while (peek().type !== 'eof') {
+          const v = advance().value;
+          if (v === '{') depth++;
+          else if (v === '}') depth = Math.max(0, depth - 1);
+          else if (v === ';' && depth === 0) break;
+        }
+        continue;
+      }
       if (!isTypeStart(peek())) {
         errors.push({ line: startLine, message: `Unexpected top-level token '${peek().value}'` });
         advance();
@@ -356,6 +371,15 @@ export function parseC(source: string): ParseResult {
           }
         }
         expect('}', 'at end of initializer list');
+      } else if ((arraySize || isUnsizedArray) && peek().type === 'string') {
+        // char s[] = "hello"; -> list of character codes + '\0'
+        const strTok = advance();
+        initList = [];
+        for (let k = 0; k < strTok.value.length; k++) {
+          const ch = strTok.value[k];
+          initList.push({ kind: 'Char', value: ch, code: ch.charCodeAt(0), line: strTok.line });
+        }
+        initList.push({ kind: 'Char', value: '\0', code: 0, line: strTok.line });
       } else {
         init = parseAssignment();
       }
@@ -696,6 +720,11 @@ export function parseC(source: string): ParseResult {
     if (tok.value === 'NULL') {
       advance();
       return { kind: 'Number', value: 0, raw: 'NULL', isFloat: false, line: tok.line };
+    }
+    if (tok.value === 'true' || tok.value === 'false') {
+      const val = tok.value === 'true' ? 1 : 0;
+      advance();
+      return { kind: 'Number', value: val, raw: tok.value, isFloat: false, line: tok.line };
     }
     if (tok.type === 'identifier') {
       advance();

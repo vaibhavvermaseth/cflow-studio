@@ -3,6 +3,7 @@ import { buildAllCFGs } from './cfg';
 import { analyzeComplexity } from './complexity';
 import { callGCCBridge, normalizeGCCSteps } from './gccClient';
 import { interpretC } from './interpreter';
+import { runJsInSandbox } from './jsSandbox';
 import { adaptToC } from './multiEngine';
 import { parseC } from './parser';
 
@@ -131,6 +132,36 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
       message: localRun.error,
       source: 'runtime',
     });
+  }
+
+  // For JavaScript offline (Netlify / Windows / Android), execute complex modern JS
+  // natively in a sandboxed Web Worker whenever the visualizer engine cannot run it!
+  if (language === 'javascript' && (!localRun.ok || parsed.errors.length > 0)) {
+    const sb = await runJsInSandbox(code, stdin, 2500);
+    const sbDiags: Diagnostic[] = sb.ok
+      ? []
+      : [{
+          line: sb.errorLine ?? 1,
+          severity: 'error',
+          message: sb.error ?? 'JavaScript runtime error',
+          source: 'runtime',
+        }];
+    return {
+      ok: sb.ok,
+      backend: 'native',
+      backendLabel: 'Browser JS Sandbox (ES2024)',
+      code,
+      steps: localRun.steps,
+      flowgraphs: cfg.flowgraphs,
+      mainFlowgraph,
+      stdout: sb.stdout,
+      exitCode: sb.exitCode,
+      diagnostics: sbDiags,
+      complexity,
+      truncated: localRun.truncated,
+      durationMs: Math.round(performance.now() - startMs),
+      error: sb.ok ? undefined : sb.error,
+    };
   }
 
   return {
