@@ -586,11 +586,16 @@ function buildRoundedOrthogonalPath(pts: { x: number; y: number }[], radius = 7)
   return d;
 }
 
-function sectionToSvgPath(edge: ElkExtendedEdge, kind?: FlowEdge['kind']): { path: string; labelX: number; labelY: number } {
+function sectionToSvgPath(
+  edge: ElkExtendedEdge,
+  kind?: FlowEdge['kind'],
+  reversed = false
+): { path: string; labelX: number; labelY: number } {
   const sec = edge.sections?.[0];
   if (!sec) return { path: '', labelX: 0, labelY: 0 };
-  const pts = [sec.startPoint, ...(sec.bendPoints ?? []), sec.endPoint];
-  if (pts.length < 2) return { path: '', labelX: 0, labelY: 0 };
+  const rawPts = [sec.startPoint, ...(sec.bendPoints ?? []), sec.endPoint];
+  if (rawPts.length < 2) return { path: '', labelX: 0, labelY: 0 };
+  const pts = reversed ? [...rawPts].reverse() : rawPts;
 
   const path = buildRoundedOrthogonalPath(pts, 7);
 
@@ -600,11 +605,9 @@ function sectionToSvgPath(edge: ElkExtendedEdge, kind?: FlowEdge['kind']): { pat
   let labelX = (a.x + b.x) / 2;
   let labelY = (a.y + b.y) / 2 - 4;
   if (Math.abs(a.x - b.x) < 2) {
-    // Vertical drop -> nudge right slightly so text never collides with arrow shaft
-    labelX = a.x + (kind === 'loop_back' ? -16 : 12);
+    labelX = a.x + (kind === 'loop_back' ? -18 : 12);
     labelY = a.y + Math.min(18, Math.abs(b.y - a.y) * 0.5);
   } else {
-    // Horizontal leave -> lift cleanly above line near the diamond vertex
     labelX = a.x + Math.sign(b.x - a.x) * Math.min(22, Math.abs(b.x - a.x) * 0.5);
     labelY = a.y - 6;
   }
@@ -628,12 +631,33 @@ async function layoutWithELK(funcName: string, nodes: RawNode[], edges: RawEdge[
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const edgeMap = new Map(edges.map((e) => [e.id, e]));
 
+  // Feed ELK a pure top-to-bottom DAG by temporarily flipping `loop_back` edges
+  // (then reversing the routed SVG points right back). This GUARANTEES loop-body
+  // statements NEVER float above START or their loop header!
+  const reversedEdgeIds = new Set<string>();
+  const elkEdges = edges.map((e) => {
+    if (e.kind === 'loop_back') {
+      reversedEdgeIds.add(e.id);
+      return {
+        id: e.id,
+        sources: [`${e.to}_${e.toSide ?? 'W'}`],
+        targets: [`${e.from}_${e.fromSide ?? 'W'}`],
+      };
+    }
+    return {
+      id: e.id,
+      sources: [`${e.from}_${e.fromSide ?? 'S'}`],
+      targets: [`${e.to}_${e.toSide ?? 'N'}`],
+    };
+  });
+
   const elkGraph: ElkNode = {
     id: funcName,
     layoutOptions: {
       'elk.algorithm': 'layered',
       'elk.direction': 'DOWN',
       'elk.edgeRouting': 'ORTHOGONAL',
+      'elk.layered.cycleBreaking.strategy': 'DEPTH_FIRST',
       'elk.layered.spacing.nodeNodeBetweenLayers': '42',
       'elk.spacing.nodeNode': '36',
       'elk.spacing.edgeNode': '22',
@@ -645,7 +669,7 @@ async function layoutWithELK(funcName: string, nodes: RawNode[], edges: RawEdge[
       'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
       'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
       'elk.layered.thoroughness': '10',
-      'elk.padding': '[top=28,left=36,bottom=28,right=36]',
+      'elk.padding': '[top=28,left=40,bottom=28,right=40]',
     },
     children: nodes.map((n) => ({
       id: n.id,
@@ -658,11 +682,7 @@ async function layoutWithELK(funcName: string, nodes: RawNode[], edges: RawEdge[
       },
       ports: makeFixedPorts(n),
     })),
-    edges: edges.map((e) => ({
-      id: e.id,
-      sources: [`${e.from}_${e.fromSide ?? 'S'}`],
-      targets: [`${e.to}_${e.toSide ?? 'N'}`],
-    })),
+    edges: elkEdges,
   };
 
   const laid = await elk.layout(elkGraph);
@@ -686,7 +706,7 @@ async function layoutWithELK(funcName: string, nodes: RawNode[], edges: RawEdge[
 
   const placedEdges: FlowEdge[] = (laid.edges ?? []).map((le) => {
     const orig = edgeMap.get(le.id)!;
-    const geom = sectionToSvgPath(le as ElkExtendedEdge, orig.kind);
+    const geom = sectionToSvgPath(le as ElkExtendedEdge, orig.kind, reversedEdgeIds.has(orig.id));
     return {
       id: orig.id,
       from: orig.from,

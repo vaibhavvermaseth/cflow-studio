@@ -1,7 +1,7 @@
 {
   "name": "cflow-studio",
   "private": true,
-  "version": "0.5.6",
+  "version": "0.5.7",
   "type": "module",
   "description": "C-first step-by-step code-to-flowchart simulator, live memory visualizer, and Big-O complexity tutor for Desktop and Android.",
   "scripts": {
