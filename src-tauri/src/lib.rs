@@ -99,6 +99,8 @@ struct NativeRunResult {
     diagnostics: Vec<NativeDiagnostic>,
     raw_steps: Vec<RawTraceStep>,
     truncated: bool,
+    missing_inputs: u32,
+    prompt_stdout: String,
     duration_ms: u64,
 }
 
@@ -285,6 +287,10 @@ struct TracerPacket {
     exit_code: Option<i32>,
     raw_steps: Vec<RawTraceStep>,
     truncated: Option<bool>,
+    #[serde(default)]
+    missing_inputs: u32,
+    #[serde(default)]
+    prompt_stdout: String,
 }
 
 fn parse_tracer_packet(stdout: &str) -> Option<TracerPacket> {
@@ -477,6 +483,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                 }],
                 raw_steps: vec![],
                 truncated: false,
+                missing_inputs: 0,
+                prompt_stdout: String::new(),
                 duration_ms: 0,
             }
         }
@@ -522,6 +530,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                     }],
                     raw_steps: vec![],
                     truncated: false,
+                    missing_inputs: 0,
+                    prompt_stdout: String::new(),
                     duration_ms: start.elapsed().as_millis() as u64,
                 },
                 Ok(comp) if !comp.status.success() => {
@@ -541,6 +551,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                         },
                         raw_steps: vec![],
                         truncated: false,
+                        missing_inputs: 0,
+                        prompt_stdout: String::new(),
                         duration_ms: start.elapsed().as_millis() as u64,
                     }
                 }
@@ -570,6 +582,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                                 diagnostics: warnings,
                                 truncated: raw_steps.len() >= 220,
                                 raw_steps,
+                                missing_inputs: 0,
+                                prompt_stdout: String::new(),
                                 duration_ms: start.elapsed().as_millis() as u64,
                             }
                         }
@@ -583,6 +597,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                             diagnostics: parse_generic_diagnostics(&err),
                             raw_steps: vec![],
                             truncated: false,
+                            missing_inputs: 0,
+                            prompt_stdout: String::new(),
                             duration_ms: start.elapsed().as_millis() as u64,
                         },
                     }
@@ -603,7 +619,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
             match run_with_stdin(&py_cmd, &args, &cwd, &stdin) {
                 Ok((stdout, stderr, exit_code)) => {
                     if let Some(pkt) = parse_tracer_packet(&stdout) {
-                        let diags = if pkt.ok {
+                        let ok = pkt.ok || pkt.missing_inputs > 0;
+                        let diags = if ok {
                             vec![]
                         } else {
                             vec![NativeDiagnostic {
@@ -614,15 +631,17 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                             }]
                         };
                         NativeRunResult {
-                            ok: pkt.ok,
-                            compile_error: !pkt.ok,
+                            ok,
+                            compile_error: !ok,
                             runtime_label: "Python (settrace)".to_string(),
                             stdout: pkt.stdout,
                             stderr: pkt.stderr,
-                            exit_code: pkt.exit_code,
+                            exit_code: if pkt.missing_inputs > 0 { None } else { pkt.exit_code },
                             diagnostics: diags,
                             truncated: pkt.truncated.unwrap_or(false),
                             raw_steps: pkt.raw_steps,
+                            missing_inputs: pkt.missing_inputs,
+                            prompt_stdout: pkt.prompt_stdout,
                             duration_ms: start.elapsed().as_millis() as u64,
                         }
                     } else {
@@ -637,6 +656,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                             diagnostics: if ok { vec![] } else { parse_generic_diagnostics(&stderr) },
                             raw_steps: vec![],
                             truncated: false,
+                            missing_inputs: 0,
+                            prompt_stdout: String::new(),
                             duration_ms: start.elapsed().as_millis() as u64,
                         }
                     }
@@ -651,6 +672,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                     diagnostics: parse_generic_diagnostics(&e),
                     raw_steps: vec![],
                     truncated: false,
+                    missing_inputs: 0,
+                    prompt_stdout: String::new(),
                     duration_ms: start.elapsed().as_millis() as u64,
                 },
             }
@@ -685,6 +708,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                             diagnostics: diags,
                             truncated: pkt.truncated.unwrap_or(false),
                             raw_steps: pkt.raw_steps,
+                            missing_inputs: 0,
+                            prompt_stdout: String::new(),
                             duration_ms: start.elapsed().as_millis() as u64,
                         }
                     } else {
@@ -699,6 +724,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                             diagnostics: if ok { vec![] } else { parse_generic_diagnostics(&stderr) },
                             raw_steps: vec![],
                             truncated: false,
+                            missing_inputs: 0,
+                            prompt_stdout: String::new(),
                             duration_ms: start.elapsed().as_millis() as u64,
                         }
                     }
@@ -713,6 +740,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                     diagnostics: parse_generic_diagnostics(&e),
                     raw_steps: vec![],
                     truncated: false,
+                    missing_inputs: 0,
+                    prompt_stdout: String::new(),
                     duration_ms: start.elapsed().as_millis() as u64,
                 },
             }
@@ -735,6 +764,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                         diagnostics: if ok { vec![] } else { parse_generic_diagnostics(&stderr) },
                         raw_steps: vec![],
                         truncated: false,
+                        missing_inputs: 0,
+                        prompt_stdout: String::new(),
                         duration_ms: start.elapsed().as_millis() as u64,
                     }
                 }
@@ -748,6 +779,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
                     diagnostics: parse_generic_diagnostics(&e),
                     raw_steps: vec![],
                     truncated: false,
+                    missing_inputs: 0,
+                    prompt_stdout: String::new(),
                     duration_ms: start.elapsed().as_millis() as u64,
                 },
             }
@@ -762,6 +795,8 @@ fn native_run_code(code: String, language: String, stdin: String) -> NativeRunRe
             diagnostics: vec![],
             raw_steps: vec![],
             truncated: false,
+            missing_inputs: 0,
+            prompt_stdout: String::new(),
             duration_ms: start.elapsed().as_millis() as u64,
         },
     };
@@ -892,6 +927,20 @@ fn native_write_file(path: String, content: String) -> Result<usize, String> {
     Ok(content.len())
 }
 
+#[tauri::command]
+fn native_save_run_file(file_name: String, content: String) -> Result<String, String> {
+    let safe_name: String = file_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
+        .collect();
+    let final_name = if safe_name.is_empty() { "main.py".to_string() } else { safe_name };
+    let dir = std::env::temp_dir().join("cflow-studio-run");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let target = dir.join(final_name);
+    fs::write(&target, content.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -906,6 +955,7 @@ pub fn run() {
             pty_kill,
             native_read_file,
             native_write_file,
+            native_save_run_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CFlow Studio");

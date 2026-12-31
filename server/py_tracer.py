@@ -5,6 +5,7 @@ Runs ANY real Python program with ANY installed library (math, collections, nump
 steps ONLY inside the user's source file (steps over library internals cleanly),
 and prints a compact JSON trace packet prefixed with __CFLOW_TRACE__ on the last line of stderr.
 """
+import builtins
 import io
 import json
 import os
@@ -13,6 +14,11 @@ import traceback
 
 MAX_STEPS = int(os.environ.get("CFLOW_MAX_STEPS", "220"))
 MAX_REPR = 64
+
+class _CflowNeedInput(BaseException):
+    """Raised internally when user code calls input() and stdin has no more lines."""
+    def __init__(self, prompt_text):
+        self.prompt_text = prompt_text
 
 def safe_repr(val):
     try:
@@ -90,15 +96,48 @@ def main():
             })
         return tracer
 
+    # Read any pre-supplied stdin lines so interactive input() pauses cleanly instead of EOFError
+    try:
+        raw_stdin = sys.stdin.read() if sys.stdin and not sys.stdin.closed else ""
+    except Exception:
+        raw_stdin = ""
+    stdin_lines = raw_stdin.splitlines() if raw_stdin else []
+    stdin_idx = 0
+    need_input = False
+    prompt_text = ""
+
     old_stdout = sys.stdout
+    old_stderr = sys.stderr
+    old_input = builtins.input
     buf = io.StringIO()
+    err_buf = io.StringIO()
+
+    def fake_input(prompt=""):
+        nonlocal stdin_idx, need_input, prompt_text
+        p = str(prompt) if prompt is not None else ""
+        if stdin_idx < len(stdin_lines):
+            val = stdin_lines[stdin_idx]
+            stdin_idx += 1
+            buf.write(f"{p}{val}\n")
+            return val
+        need_input = True
+        prompt_text = p
+        buf.write(p)
+        raise _CflowNeedInput(p)
+
     sys.stdout = buf
+    sys.stderr = err_buf
+    builtins.input = fake_input
     ns = {"__name__": "__main__", "__file__": target_path}
     exit_code = 0
     try:
         code_obj = compile(source, target_path, "exec")
         sys.settrace(tracer)
         exec(code_obj, ns, ns)
+    except _CflowNeedInput:
+        pass
+    except EOFError:
+        need_input = True
     except SystemExit as ex:
         exit_code = ex.code if isinstance(ex.code, int) else 0
     except Exception as ex:
@@ -110,17 +149,21 @@ def main():
     finally:
         sys.settrace(None)
         sys.stdout = old_stdout
+        sys.stderr = old_stderr
+        builtins.input = old_input
 
     stdout_text = buf.getvalue()
-    # Write stdout normally? No — emit structured JSON packet cleanly on stdout!
+    stderr_out = error_msg or err_buf.getvalue()
     packet = {
-        "ok": exit_code == 0 and error_msg is None,
+        "ok": (exit_code == 0 and not error_msg) or need_input,
         "stdout": stdout_text[:65536],
-        "stderr": error_msg or "",
+        "stderr": stderr_out[:8192],
         "errorLine": error_line,
-        "exitCode": exit_code,
+        "exitCode": None if need_input else exit_code,
         "rawSteps": steps,
         "truncated": truncated,
+        "missingInputs": 1 if need_input else 0,
+        "promptStdout": stdout_text[:65536] if need_input else "",
     }
     sys.stdout.write("__CFLOW_TRACE__" + json.dumps(packet))
 

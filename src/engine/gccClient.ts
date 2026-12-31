@@ -20,6 +20,8 @@ export interface GCCBridgeResponse {
   killed?: boolean;
   rawSteps?: GCCBridgeRawStep[];
   truncated?: boolean;
+  missingInputs?: number;
+  promptStdout?: string;
   durationMs?: number;
   error?: string;
 }

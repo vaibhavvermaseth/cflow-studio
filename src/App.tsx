@@ -16,6 +16,7 @@ import { ThemeToggle } from './components/ThemeToggle';
 import { TUTORIAL_STEPS, TutorialOverlay } from './components/TutorialOverlay';
 import { buildRealtimePreview, traceC } from './engine';
 import { checkGCCBridge } from './engine/gccClient';
+import { isTauriNative, nativeSaveRunFile } from './native/tauriBridge';
 import { explainStepWithAI } from './generator/aiClient';
 import { getLanguageSpec, LANGUAGES } from './languages/registry';
 import {
@@ -180,6 +181,8 @@ export const App: React.FC = () => {
 
   const termHandleRef = useRef<TerminalHandle | null>(null);
   const workbenchRef = useRef<HTMLDivElement | null>(null);
+  const runStdinRef = useRef<string>('');
+  const [runStdin, setRunStdin] = useState<string>('');
 
   useEffect(() => {
     try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch {}
@@ -204,8 +207,19 @@ export const App: React.FC = () => {
   useEffect(() => { recheckGCC(); }, [recheckGCC]);
 
   const runSimulation = useCallback(
-    async (srcCode: string, customStdin?: string, langOverride?: LanguageId, showInTerminal = false) => {
+    async (
+      srcCode: string,
+      customStdin?: string,
+      langOverride?: LanguageId,
+      showInTerminal = false,
+      isContinuation = false
+    ) => {
       const targetLang = langOverride ?? language;
+      const effectiveStdin = isContinuation
+        ? (customStdin ?? runStdinRef.current)
+        : (customStdin !== undefined ? customStdin : '');
+      runStdinRef.current = effectiveStdin;
+      setRunStdin(effectiveStdin);
       setBusy(true);
       setIsPlaying(false);
       setNotice(null);
@@ -213,7 +227,7 @@ export const App: React.FC = () => {
       try {
         const res = await traceC(srcCode, {
           language: targetLang,
-          stdin: customStdin ?? settings.stdin,
+          stdin: effectiveStdin,
           preferGCC: settings.preferGCC,
           bridgeUrl: settings.bridgeUrl,
           maxSteps: 400,
@@ -227,7 +241,7 @@ export const App: React.FC = () => {
 
         if (showInTerminal) {
           const printToTerm = () => {
-            if (res.backend === 'builtin' && res.missingInputs && res.missingInputs > 0) {
+            if (res.missingInputs && res.missingInputs > 0) {
               const mode = targetLang === 'python' ? 'append' : 'replace';
               termHandleRef.current?.requestInput(res.missingInputs, res.promptStdout, mode);
               return;
@@ -250,16 +264,16 @@ export const App: React.FC = () => {
               const col = res.exitCode === 0 ? '90' : '31';
               lines.push(`\x1b[${col}m[exit ${res.exitCode}]\x1b[0m\r\n`);
             }
-            termHandleRef.current?.writeOutput(lines.join(''));
+            termHandleRef.current?.writeOutput(lines.join(''), true);
           };
-          // Give xterm.js a tick to mount if Terminal just opened
-          window.setTimeout(printToTerm, terminalOpen ? 20 : 280);
+          // Give xterm.js a tick to mount if Terminal just opened (Output tab has zero ConPTY race!)
+          window.setTimeout(printToTerm, terminalOpen ? 10 : 120);
         }
       } finally {
         setBusy(false);
       }
     },
-    [language, settings.stdin, settings.preferGCC, settings.bridgeUrl, terminalOpen]
+    [language, settings.preferGCC, settings.bridgeUrl, terminalOpen]
   );
 
   // Build initial flowchart immediately and update LIVE on every edit (no Run button needed!)
@@ -315,13 +329,22 @@ export const App: React.FC = () => {
   const handleLanguageChange = async (nextLang: LanguageId) => {
     setLanguage(nextLang);
     setSavedPath('');
+    runStdinRef.current = '';
+    setRunStdin('');
     const nextCode = code.trim() ? code : starterCodeForLanguage(nextLang);
     if (!code.trim()) setCode(nextCode);
+    const nextExt = extForLanguage(nextLang);
     setWorkspace((prev) => ({
       ...prev,
-      nodes: prev.nodes.map((n) =>
-        n.id === prev.activeTabId ? { ...n, language: nextLang, content: nextCode } : n
-      ),
+      nodes: prev.nodes.map((n) => {
+        if (n.id !== prev.activeTabId) return n;
+        const isDefaultName = /^(main|file\d+)\.(c|cpp|cc|java|js|mjs|py)$/i.test(n.name);
+        const renamed = isDefaultName
+          ? (nextLang === 'java' ? 'Main.java' : `${n.name.replace(/\.[^.]+$/, '')}${nextExt}`)
+          : n.name;
+        if (renamed !== n.name) setProgramTitle(renamed);
+        return { ...n, name: renamed, language: nextLang, content: nextCode };
+      }),
     }));
   };
 
@@ -482,17 +505,63 @@ export const App: React.FC = () => {
     });
   };
 
-  // Save current file to disk & execute interactively inside the live OS bash terminal!
+  // Save current file to disk & execute interactively inside a REAL OS terminal (PowerShell or Bash)!
   const handleRunInTerminal = async () => {
     const spec = getLanguageSpec(language);
+    const isWin = /Windows/i.test(navigator.userAgent || '');
+    const fileName = language === 'java' ? 'Main.java' : `main${spec.ext}`;
+    const buildShellCmd = (filePath: string) => {
+      if (isWin) {
+        const psQ = (s: string) => `"${s.replace(/"/g, '`"')}"`;
+        if (language === 'c') {
+          const bin = filePath.replace(/\.c$/i, '.exe');
+          return `gcc -std=c11 -Wall ${psQ(filePath)} -o ${psQ(bin)} -lm; if ($?) { & ${psQ(bin)} }`;
+        }
+        if (language === 'cpp') {
+          const bin = filePath.replace(/\.cpp$/i, '.exe');
+          return `g++ -std=c++17 -Wall ${psQ(filePath)} -o ${psQ(bin)} -lm; if ($?) { & ${psQ(bin)} }`;
+        }
+        if (language === 'python') return `python ${psQ(filePath)}`;
+        if (language === 'javascript') return `node ${psQ(filePath)}`;
+        return `java ${psQ(filePath)}`;
+      }
+      const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+      if (language === 'c') {
+        const bin = filePath.replace(/\.c$/, '') || '/tmp/cflow_prog';
+        return `gcc -std=c11 -Wall ${q(filePath)} -o ${q(bin)} -lm && ${q(bin)}`;
+      }
+      if (language === 'cpp') {
+        const bin = filePath.replace(/\.cpp$/, '') || '/tmp/cflow_prog';
+        return `g++ -std=c++17 -Wall ${q(filePath)} -o ${q(bin)} -lm && ${q(bin)}`;
+      }
+      if (language === 'python') return `python3 ${q(filePath)}`;
+      if (language === 'javascript') return `node ${q(filePath)}`;
+      return `java ${q(filePath)}`;
+    };
+
+    // 1) Inside Tauri 2 Desktop App — save directly via Rust (no HTTP bridge needed!)
+    if (isTauriNative()) {
+      try {
+        const target = await nativeSaveRunFile(fileName, code);
+        setSavedPath(target);
+        setTerminalOpen(true);
+        const cmd = buildShellCmd(target);
+        window.setTimeout(() => termHandleRef.current?.runInOsTerminal(cmd), 100);
+        return;
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : 'Could not prepare terminal run file.');
+      }
+    }
+
+    // 2) Local Node bridge mode
     let targetPath = savedPath;
     const base = settings.bridgeUrl ? settings.bridgeUrl.replace(/\/+$/, '') : '';
     if (!targetPath) {
       try {
         const d = await fetch(`${base}/api/fs/defaults`).then((r) => r.json());
-        targetPath = d?.suggestedDir ? `${d.suggestedDir}/main${spec.ext}` : `~/Documents/cflow-code/main${spec.ext}`;
+        targetPath = d?.suggestedDir ? `${d.suggestedDir}/${fileName}` : `~/Documents/cflow-code/${fileName}`;
       } catch {
-        targetPath = `~/Documents/cflow-code/main${spec.ext}`;
+        targetPath = `~/Documents/cflow-code/${fileName}`;
       }
     }
     try {
@@ -505,30 +574,13 @@ export const App: React.FC = () => {
       if (!res.ok || !data.ok) throw new Error(data.error || 'Could not save file');
       setSavedPath(data.savedPath);
       setTerminalOpen(true);
-
-      const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-      let cmd = '';
-      if (language === 'c') {
-        const bin = data.savedPath.replace(/\.c$/, '') || '/tmp/cflow_prog';
-        cmd = `gcc -std=c11 -Wall ${q(data.savedPath)} -o ${q(bin)} -lm && ${q(bin)}`;
-      } else if (language === 'cpp') {
-        const bin = data.savedPath.replace(/\.cpp$/, '') || '/tmp/cflow_prog';
-        cmd = `g++ -std=c++17 -Wall ${q(data.savedPath)} -o ${q(bin)} -lm && ${q(bin)}`;
-      } else if (language === 'python') {
-        cmd = `python3 ${q(data.savedPath)}`;
-      } else if (language === 'javascript') {
-        cmd = `node ${q(data.savedPath)}`;
-      } else {
-        cmd = `java ${q(data.savedPath)}`;
-      }
-
-      // Give WebSocket PTY a moment to connect if Terminal was just opened
-      setTimeout(() => termHandleRef.current?.sendCommand(cmd), 380);
+      const cmd = buildShellCmd(data.savedPath);
+      window.setTimeout(() => termHandleRef.current?.runInOsTerminal(cmd), 100);
     } catch {
-      // No local OS bridge running — run cleanly in Browser Mode terminal instead!
+      // No local OS bridge running — run cleanly in the interactive Run Console!
       setTerminalOpen(true);
-      await runSimulation(code, settings.stdin, language, true);
-      setNotice('Ran in Browser Mode terminal (click "Setup OS" for a real local shell).');
+      await runSimulation(code, '', language, true, false);
+      setNotice('Ran in interactive Run Console (use the Desktop App or "Setup OS" for a real shell).');
     }
   };
 
@@ -705,7 +757,7 @@ export const App: React.FC = () => {
           onCloseTab={handleCloseTab}
           onNewTab={handleNewTab}
           onChange={handleUpdateCode}
-          onRun={(override) => runSimulation(override ?? code, undefined, language, true)}
+          onRun={(override) => runSimulation(override ?? code, '', language, true, false)}
           onSave={() => setSaveOpen(true)}
           onRunInTerminal={handleRunInTerminal}
           activeStep={activeStep}
@@ -730,13 +782,17 @@ export const App: React.FC = () => {
         theme={theme}
         bridgeUrl={settings.bridgeUrl}
         language={language}
-        stdin={settings.stdin}
-        onRunCommand={(stdinOverride) => {
-          const nextIn = stdinOverride !== undefined ? stdinOverride : settings.stdin;
-          if (stdinOverride !== undefined) saveSettings({ ...settings, stdin: stdinOverride });
-          runSimulation(code, nextIn, language, true);
+        stdin={runStdin}
+        onRunCommand={(stdinOverride, isContinuation) => {
+          const nextIn = stdinOverride !== undefined ? stdinOverride : '';
+          runStdinRef.current = nextIn;
+          setRunStdin(nextIn);
+          runSimulation(code, nextIn, language, true, !!isContinuation);
         }}
-        onSetStdin={(next) => saveSettings({ ...settings, stdin: next })}
+        onSetStdin={(next) => {
+          runStdinRef.current = next;
+          setRunStdin(next);
+        }}
         onChangeLanguage={(lang) => handleLanguageChange(lang)}
         onOpenSetup={() => setSetupOpen(true)}
         onClose={() => setTerminalOpen(false)}

@@ -161,12 +161,14 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
         flowgraphs: cfg.flowgraphs,
         mainFlowgraph,
         stdout: nat.stdout,
-        exitCode: nat.exitCode,
-        diagnostics: nat.diagnostics,
+        exitCode: nat.missingInputs && nat.missingInputs > 0 ? null : nat.exitCode,
+        diagnostics: nat.missingInputs && nat.missingInputs > 0 ? [] : nat.diagnostics,
         complexity,
         truncated: localRun.truncated || !!nat.truncated,
+        missingInputs: nat.missingInputs ?? 0,
+        promptStdout: nat.promptStdout ?? '',
         durationMs: Math.round(performance.now() - startMs),
-        error: nat.ok ? undefined : (nat.diagnostics[0]?.message ?? nat.stderr ?? 'Execution failed'),
+        error: nat.ok || (nat.missingInputs && nat.missingInputs > 0) ? undefined : (nat.diagnostics[0]?.message ?? nat.stderr ?? 'Execution failed'),
       };
     }
   }
@@ -221,10 +223,12 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
           flowgraphs: cfg.flowgraphs,
           mainFlowgraph,
           stdout: bridgeRes.stdout ?? localRun.stdout,
-          exitCode: bridgeRes.exitCode ?? localRun.exitCode,
-          diagnostics: mergedDiags,
+          exitCode: bridgeRes.missingInputs && bridgeRes.missingInputs > 0 ? null : (bridgeRes.exitCode ?? localRun.exitCode),
+          diagnostics: bridgeRes.missingInputs && bridgeRes.missingInputs > 0 ? [] : mergedDiags,
           complexity,
           truncated: localRun.truncated || bridgeRes.truncated,
+          missingInputs: bridgeRes.missingInputs ?? 0,
+          promptStdout: bridgeRes.promptStdout ?? '',
           durationMs: Math.round(performance.now() - startMs),
         };
       }

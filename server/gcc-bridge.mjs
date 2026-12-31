@@ -504,9 +504,11 @@ const server = http.createServer(async (req, res) => {
         if (mIdx !== -1) {
           try {
             const pkt = JSON.parse(direct.stdout.slice(mIdx + marker.length));
-            const failed = !pkt.ok;
+            const needInput = Number(pkt.missingInputs) > 0;
+            const ok = !!pkt.ok || needInput;
+            const failed = !ok;
             sendJson(res, 200, {
-              ok: !!pkt.ok,
+              ok,
               compileError: failed,
               runtimeLabel: `${info.pythonVersion} (settrace)`,
               diagnostics: failed
@@ -514,9 +516,11 @@ const server = http.createServer(async (req, res) => {
                 : [],
               stdout: pkt.stdout || '',
               stderr: pkt.stderr || '',
-              exitCode: pkt.exitCode ?? 0,
+              exitCode: needInput ? null : (pkt.exitCode ?? 0),
               rawSteps: Array.isArray(pkt.rawSteps) ? pkt.rawSteps : [],
               truncated: !!pkt.truncated,
+              missingInputs: Number(pkt.missingInputs) || 0,
+              promptStdout: pkt.promptStdout || '',
               durationMs: Date.now() - startMs,
             });
             return;

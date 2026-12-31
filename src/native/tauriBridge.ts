@@ -82,6 +82,8 @@ export interface NativeRunResult {
   diagnostics: Diagnostic[];
   rawSteps?: NativeRawStep[];
   truncated?: boolean;
+  missingInputs?: number;
+  promptStdout?: string;
   durationMs: number;
 }
 
@@ -121,4 +123,8 @@ export async function nativePtyResize(id: number, cols: number, rows: number): P
 
 export async function nativePtyKill(id: number): Promise<void> {
   return tauriInvoke<void>('pty_kill', { id });
+}
+
+export async function nativeSaveRunFile(fileName: string, content: string): Promise<string> {
+  return tauriInvoke<string>('native_save_run_file', { fileName, content });
 }

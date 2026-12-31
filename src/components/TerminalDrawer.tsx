@@ -15,7 +15,8 @@ import { Icon } from './Icon';
 
 export interface TerminalHandle {
   sendCommand: (command: string) => void;
-  writeOutput: (text: string) => void;
+  runInOsTerminal: (command: string) => void;
+  writeOutput: (text: string, focusConsole?: boolean) => void;
   requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => void;
   reconnect: () => void;
 }
@@ -25,19 +26,23 @@ interface TerminalPaneProps {
   bridgeUrl?: string;
   language?: LanguageId;
   stdin?: string;
-  onRunCommand?: (stdinOverride?: string) => void;
+  onRunCommand?: (stdinOverride?: string, isContinuation?: boolean) => void;
   onSetStdin?: (next: string) => void;
   onChangeLanguage?: (lang: LanguageId) => void;
   onOpenSetup?: () => void;
   onClose?: () => void;
 }
 
+type TermKind = 'console' | 'os';
+type TermMode = 'connecting' | 'os' | 'browser';
+
 interface TermTab {
   id: number;
   name: string;
+  kind: TermKind;
 }
 
-type TermMode = 'connecting' | 'os' | 'browser';
+const CONSOLE_TAB_ID = 0;
 
 const DARK_THEME = {
   background: '#111113',
@@ -98,8 +103,15 @@ function normalizeLangAlias(raw: string): LanguageId | null {
   return null;
 }
 
+interface TabHandlers {
+  send: (cmd: string) => void;
+  write: (text: string) => void;
+  requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => void;
+}
+
 interface SingleXtermProps {
   id: number;
+  kind: TermKind;
   active: boolean;
   theme: 'light' | 'dark';
   bridgeUrl?: string;
@@ -107,22 +119,17 @@ interface SingleXtermProps {
   language: LanguageId;
   stdin: string;
   onModeChange: (id: number, mode: TermMode) => void;
-  onRunCommand?: (stdinOverride?: string) => void;
+  onRunCommand?: (stdinOverride?: string, isContinuation?: boolean) => void;
   onSetStdin?: (next: string) => void;
   onChangeLanguage?: (lang: LanguageId) => void;
   onOpenSetup?: () => void;
-  registerHandlers: (
-    id: number,
-    handlers: {
-      send: (cmd: string) => void;
-      write: (text: string) => void;
-      requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => void;
-    }
-  ) => void;
+  registerHandlers: (id: number, handlers: TabHandlers) => void;
+  unregisterHandlers: (id: number) => void;
 }
 
 const SingleXterm: React.FC<SingleXtermProps> = ({
   id,
+  kind,
   active,
   theme,
   bridgeUrl,
@@ -135,6 +142,7 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
   onChangeLanguage,
   onOpenSetup,
   registerHandlers,
+  unregisterHandlers,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -152,7 +160,7 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
       fontFamily: "'SF Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
       fontSize: 12.5,
       lineHeight: 1.32,
-      scrollback: 2000,
+      scrollback: 2500,
       theme: theme === 'dark' ? DARK_THEME : LIGHT_THEME,
     });
     const fitAddon = new FitAddon();
@@ -161,7 +169,7 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
     termRef.current = term;
     fitRef.current = fitAddon;
 
-    let mode: TermMode = 'connecting';
+    let mode: TermMode = kind === 'console' ? 'browser' : 'connecting';
     let osOpened = false;
     let awaitingInput = false;
     let inputAppendMode: 'replace' | 'append' = 'replace';
@@ -169,24 +177,48 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
     const history: string[] = [];
     let histIdx = -1;
     let disposed = false;
+    let usingTauriPty = false;
+    let ws: WebSocket | null = null;
+    let pendingOsCmds: string[] = [];
+
+    const flushPendingOsCmds = () => {
+      if (pendingOsCmds.length === 0) return;
+      const queued = [...pendingOsCmds];
+      pendingOsCmds = [];
+      for (const cmd of queued) {
+        if (usingTauriPty) {
+          nativePtyWrite(id, cmd + '\r').catch(() => {});
+        } else if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(cmd + '\r');
+        }
+      }
+      term.focus();
+    };
 
     const prompt = () => {
       term.write('\r\n\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ');
     };
 
-    const printBrowserBanner = (reason?: string) => {
-      if (disposed || mode === 'browser') return;
+    const printConsoleBanner = (reason?: string) => {
+      if (disposed) return;
       mode = 'browser';
       onModeChange(id, 'browser');
-      term.writeln('\x1b[36mCFlow Browser Terminal\x1b[0m \x1b[90m(zero setup · works on Windows/Mac/Linux/Android)\x1b[0m');
+      term.writeln('\x1b[36mCFlow Run Console\x1b[0m \x1b[90m(interactive input + live flowchart tracing)\x1b[0m');
       if (reason) term.writeln(`\x1b[90m${reason}\x1b[0m`);
-      term.writeln('\x1b[90mCommands: \x1b[0mrun [stdin] \x1b[90m|\x1b[0m stdin <vals> \x1b[90m|\x1b[0m lang <c|cpp|java|js|py> \x1b[90m|\x1b[0m status \x1b[90m|\x1b[0m setup \x1b[90m|\x1b[0m clear \x1b[90m|\x1b[0m help');
+      term.writeln('\x1b[90mCommands: \x1b[0mrun [stdin] \x1b[90m|\x1b[0m stdin <vals> \x1b[90m|\x1b[0m lang <c|cpp|java|js|py> \x1b[90m|\x1b[0m clear \x1b[90m|\x1b[0m help');
       term.write('\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ');
     };
 
     const execBrowserCommand = (raw: string) => {
       const cmd = raw.trim();
-      const { language: curLang, stdin: curStdin, onRunCommand: runCb, onSetStdin: stdinCb, onChangeLanguage: langCb, onOpenSetup: setupCb } = propsRef.current;
+      const {
+        language: curLang,
+        stdin: curStdin,
+        onRunCommand: runCb,
+        onSetStdin: stdinCb,
+        onChangeLanguage: langCb,
+        onOpenSetup: setupCb,
+      } = propsRef.current;
       if (!cmd) {
         prompt();
         return;
@@ -201,22 +233,21 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
         return;
       }
       if (lower === 'help' || lower === '?') {
-        term.writeln('\r\n\x1b[1mAvailable Browser Terminal commands:\x1b[0m');
-        term.writeln('  \x1b[36mrun [values]\x1b[0m      Run the current code (optionally with stdin values)');
+        term.writeln('\r\n\x1b[1mAvailable Run Console commands:\x1b[0m');
+        term.writeln('  \x1b[36mrun [values]\x1b[0m      Run & trace current code (optionally with stdin)');
         term.writeln('  \x1b[36mstdin <values>\x1b[0m    Save input values for scanf / cin / input()');
         term.writeln('  \x1b[36mlang <name>\x1b[0m       Switch language: c, cpp, java, js, py');
-        term.writeln('  \x1b[36mstatus\x1b[0m            Show active runtime & bridge status');
+        term.writeln('  \x1b[36mstatus\x1b[0m            Show active runtime status');
         term.writeln('  \x1b[36msetup\x1b[0m             Open Python & local OS Terminal install guide');
-        term.writeln('  \x1b[36mclear\x1b[0m             Clear the terminal screen');
-        term.writeln('\x1b[90mTip: Typing plain numbers like "5 10" saves them as stdin and runs!\x1b[0m');
+        term.writeln('  \x1b[36mclear\x1b[0m             Clear the console screen');
         prompt();
         return;
       }
       if (lower === 'status') {
-        term.writeln(`\r\nMode:     \x1b[36mBrowser Mode\x1b[0m (no local OS bridge connected)`);
+        term.writeln(`\r\nConsole:  \x1b[36mInteractive Run & Trace\x1b[0m`);
         term.writeln(`Language: \x1b[32m${curLang}\x1b[0m`);
         term.writeln(`Stdin:    ${curStdin ? JSON.stringify(curStdin) : '\x1b[90m(empty)\x1b[0m'}`);
-        term.writeln(`Tip:      Type \x1b[36msetup\x1b[0m to install Python & unlock the full OS shell.`);
+        term.writeln(`Desktop:  ${isTauriNative() ? '\x1b[32mNative Tauri App\x1b[0m' : '\x1b[90mWeb Browser\x1b[0m'}`);
         prompt();
         return;
       }
@@ -231,10 +262,10 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
         if (arg) {
           stdinCb?.(arg);
           term.writeln(`\r\n\x1b[90mRunning ${curLang} with stdin: ${arg}\x1b[0m`);
-          runCb?.(arg);
+          runCb?.(arg, false);
         } else {
           term.writeln(`\r\n\x1b[90mRunning ${curLang}...\x1b[0m`);
-          runCb?.();
+          runCb?.('', false);
         }
         return;
       }
@@ -256,20 +287,17 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
         prompt();
         return;
       }
-      // If user types bare numeric/value input (e.g. "6" or "10 20"), treat it as stdin & run!
       if (/^[-+]?\d+(?:\s+[-+]?\d+)*$/.test(cmd)) {
         stdinCb?.(cmd);
         term.writeln(`\r\n\x1b[90mUsing stdin "${cmd}" and running ${curLang}...\x1b[0m`);
-        runCb?.(cmd);
+        runCb?.(cmd, false);
         return;
       }
-      term.writeln(`\r\n\x1b[33mUnknown browser command:\x1b[0m ${cmd}`);
-      term.writeln('\x1b[90mType \x1b[0mhelp\x1b[90m for commands, or \x1b[0msetup\x1b[90m to connect a real OS terminal.\x1b[0m');
+      term.writeln(`\r\n\x1b[33mUnknown console command:\x1b[0m ${cmd}`);
+      term.writeln('\x1b[90mUse the \x1b[0mos 1\x1b[90m tab for full PowerShell/Bash shell commands, or type \x1b[0mhelp\x1b[90m.\x1b[0m');
       prompt();
     };
 
-    let ws: WebSocket | null = null;
-    let usingTauriPty = false;
     let unlistenOut: (() => void) | null = null;
     let unlistenExit: (() => void) | null = null;
 
@@ -284,9 +312,11 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
       } catch {}
     };
 
-    // Priority 1: Native Tauri 2 ConPTY / PTY (zero Python, zero Node, instant PowerShell/Bash!)
-    if (isTauriNative()) {
+    if (kind === 'console') {
+      printConsoleBanner();
+    } else if (isTauriNative()) {
       onModeChange(id, 'connecting');
+      term.writeln('\x1b[90m[Starting native OS terminal…]\x1b[0m');
       (async () => {
         try {
           unlistenOut = await tauriListen<{ id: number; data: string }>('pty-output', (p) => {
@@ -307,12 +337,19 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
           mode = 'os';
           onModeChange(id, 'os');
           sendResize();
+          // Give PowerShell a short moment before sending a queued "Run in Terminal" command
+          if (pendingOsCmds.length > 0) {
+            window.setTimeout(() => {
+              if (!disposed) flushPendingOsCmds();
+            }, 450);
+          }
         } catch (err) {
-          printBrowserBanner(`Native PTY unavailable (${err instanceof Error ? err.message : String(err)}) — using Browser Mode.`);
+          printConsoleBanner(`Native PTY unavailable (${err instanceof Error ? err.message : String(err)}).`);
         }
       })();
     } else if (shouldAttemptOsWs(bridgeUrl)) {
       onModeChange(id, 'connecting');
+      term.writeln('\x1b[90m[Connecting to local OS terminal…]\x1b[0m');
       try {
         ws = new WebSocket(getWsUrl(bridgeUrl));
         wsRef.current = ws;
@@ -322,27 +359,27 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
           mode = 'os';
           onModeChange(id, 'os');
           sendResize();
+          flushPendingOsCmds();
         };
         ws.onmessage = (evt) => {
           term.write(typeof evt.data === 'string' ? evt.data : '');
         };
         ws.onerror = () => {
-          if (!osOpened) printBrowserBanner('Local OS bridge not detected — switched cleanly to Browser Mode.');
+          if (!osOpened) printConsoleBanner('Local OS bridge not detected — using Run Console.');
         };
         ws.onclose = () => {
           if (disposed) return;
           if (!osOpened) {
-            printBrowserBanner('Local OS bridge not running — switched cleanly to Browser Mode.');
+            printConsoleBanner('Local OS bridge not running — using Run Console.');
           } else {
             term.writeln('\r\n\x1b[90m[OS terminal session closed]\x1b[0m');
           }
         };
       } catch {
-        printBrowserBanner('Using Browser Mode (local OS bridge unavailable).');
+        printConsoleBanner('Local OS bridge unavailable — using Run Console.');
       }
     } else {
-      // Static remote host (Netlify / HTTPS) — instant zero-error Browser Mode!
-      printBrowserBanner('Hosted on web — real OS shells require running locally (type "setup").');
+      printConsoleBanner('Hosted on web — real OS shells require the Desktop App or local bridge (type "setup").');
     }
 
     term.onData((data) => {
@@ -356,26 +393,26 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
       }
       if (mode !== 'browser') return;
 
-      // Handle interactive line editing in Browser Mode
       if (data === '\r' || data === '\n') {
         const line = inputBuf;
         inputBuf = '';
         if (awaitingInput) {
           awaitingInput = false;
-          const val = line.trim();
+          const val = line;
           const { stdin: curStdin, onSetStdin: stdinCb, onRunCommand: runCb } = propsRef.current;
           term.writeln('');
           if (inputAppendMode === 'append') {
             const nextIn = curStdin ? `${curStdin}\n${val}` : val;
             stdinCb?.(nextIn);
-            runCb?.(nextIn);
+            runCb?.(nextIn, true);
           } else {
-            stdinCb?.(val);
-            if (val) {
-              runCb?.(val);
+            const trimmed = val.trim();
+            stdinCb?.(trimmed);
+            if (trimmed) {
+              runCb?.(trimmed, true);
             } else {
               term.writeln('\x1b[90m[Empty input — using 0]\x1b[0m');
-              runCb?.('0');
+              runCb?.('0', true);
             }
           }
           return;
@@ -389,14 +426,13 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
       } else if (data === '\x03') {
         inputBuf = '';
         awaitingInput = false;
-        if (inputAppendMode === 'append') propsRef.current.onSetStdin?.('');
+        propsRef.current.onSetStdin?.('');
         term.write('^C');
         prompt();
       } else if (data === '\x0c') {
         term.clear();
         term.write(awaitingInput ? '\x1b[33minput\x1b[0m\x1b[90m>\x1b[0m ' + inputBuf : '\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ' + inputBuf);
       } else if (data === '\x1b[A') {
-        // Arrow Up
         if (history.length > 0 && histIdx > 0) {
           histIdx--;
           while (inputBuf.length > 0) { term.write('\b \b'); inputBuf = inputBuf.slice(0, -1); }
@@ -404,7 +440,6 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
           term.write(inputBuf);
         }
       } else if (data === '\x1b[B') {
-        // Arrow Down
         if (histIdx < history.length) {
           histIdx++;
           while (inputBuf.length > 0) { term.write('\b \b'); inputBuf = inputBuf.slice(0, -1); }
@@ -431,6 +466,10 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
             return;
           }
         }
+        if (kind === 'os' && mode === 'connecting') {
+          pendingOsCmds.push(cmd);
+          return;
+        }
         term.writeln(`\r\n\x1b[90m$ ${cmd}\x1b[0m`);
         execBrowserCommand(cmd);
       },
@@ -441,7 +480,7 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
         }
       },
       requestInput: (count: number, promptText?: string, inputMode: 'replace' | 'append' = 'replace') => {
-        if (mode !== 'browser') return;
+        if (kind !== 'console' && mode !== 'browser') return;
         awaitingInput = true;
         inputAppendMode = inputMode;
         inputBuf = '';
@@ -454,7 +493,7 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
         term.writeln(
           inputMode === 'append'
             ? `\x1b[33m[Waiting for input — type a line and press Enter, or Ctrl+C to stop]\x1b[0m`
-            : `\x1b[33m[scanf waiting for ${count} value${count === 1 ? '' : 's'} — type value(s) separated by spaces & press Enter]\x1b[0m`
+            : `\x1b[33m[Waiting for ${count} value${count === 1 ? '' : 's'} — type separated by spaces & press Enter]\x1b[0m`
         );
         term.write('\x1b[33minput\x1b[0m\x1b[90m>\x1b[0m ');
         term.focus();
@@ -470,6 +509,7 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
     return () => {
       disposed = true;
       ro.disconnect();
+      unregisterHandlers(id);
       try { unlistenOut?.(); } catch {}
       try { unlistenExit?.(); } catch {}
       if (usingTauriPty) {
@@ -478,16 +518,14 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
       try { ws?.close(); } catch {}
       term.dispose();
     };
-  }, [id, bridgeUrl, attemptKey]);
+  }, [id, kind, bridgeUrl, attemptKey]);
 
-  // Update theme live without restarting shell session!
   useEffect(() => {
     if (termRef.current) {
       termRef.current.options.theme = theme === 'dark' ? DARK_THEME : LIGHT_THEME;
     }
   }, [theme]);
 
-  // Fit & focus when switching back to this tab
   useEffect(() => {
     if (active && fitRef.current && termRef.current) {
       setTimeout(() => {
@@ -514,74 +552,116 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
 
 export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps>(
   ({ theme, bridgeUrl, language = 'c', stdin = '', onRunCommand, onSetStdin, onChangeLanguage, onOpenSetup, onClose }, ref) => {
-    const [tabs, setTabs] = useState<TermTab[]>([{ id: 1, name: 'term 1' }]);
-    const [activeId, setActiveId] = useState(1);
-    const [nextId, setNextId] = useState(2);
-    const [modes, setModes] = useState<Record<number, TermMode>>({});
+    const [tabs, setTabs] = useState<TermTab[]>([
+      { id: CONSOLE_TAB_ID, name: 'Run Output', kind: 'console' },
+    ]);
+    const [activeId, setActiveId] = useState(CONSOLE_TAB_ID);
+    const [nextId, setNextId] = useState(1);
+    const [modes, setModes] = useState<Record<number, TermMode>>({ [CONSOLE_TAB_ID]: 'browser' });
     const [attemptKey, setAttemptKey] = useState(0);
-    const handlersRef = useRef<
-      Map<
-        number,
-        {
-          send: (cmd: string) => void;
-          write: (text: string) => void;
-          requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => void;
-        }
-      >
-    >(new Map());
 
-    const registerHandlers = (
-      id: number,
-      handlers: {
-        send: (cmd: string) => void;
-        write: (text: string) => void;
-        requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => void;
-      }
-    ) => {
+    const handlersRef = useRef<Map<number, TabHandlers>>(new Map());
+    const pendingConsoleWritesRef = useRef<string[]>([]);
+    const pendingInputRef = useRef<{ count: number; promptText?: string; mode?: 'replace' | 'append' } | null>(null);
+    const pendingOsSendRef = useRef<string | null>(null);
+
+    const registerHandlers = (id: number, handlers: TabHandlers) => {
       handlersRef.current.set(id, handlers);
+      if (id === CONSOLE_TAB_ID) {
+        if (pendingConsoleWritesRef.current.length > 0) {
+          const writes = [...pendingConsoleWritesRef.current];
+          pendingConsoleWritesRef.current = [];
+          for (const w of writes) handlers.write(w);
+        }
+        if (pendingInputRef.current) {
+          const req = pendingInputRef.current;
+          pendingInputRef.current = null;
+          handlers.requestInput(req.count, req.promptText, req.mode);
+        }
+      } else if (pendingOsSendRef.current) {
+        const cmd = pendingOsSendRef.current;
+        pendingOsSendRef.current = null;
+        handlers.send(cmd);
+      }
+    };
+
+    const unregisterHandlers = (id: number) => {
+      handlersRef.current.delete(id);
     };
 
     const handleModeChange = (id: number, mode: TermMode) => {
       setModes((prev) => (prev[id] === mode ? prev : { ...prev, [id]: mode }));
     };
 
+    const ensureOsTab = (): number => {
+      const existing = tabs.find((t) => t.kind === 'os');
+      if (existing) {
+        setActiveId(existing.id);
+        return existing.id;
+      }
+      const id = nextId;
+      setNextId((n) => n + 1);
+      setTabs((prev) => [...prev, { id, name: `os ${id}`, kind: 'os' }]);
+      setActiveId(id);
+      return id;
+    };
+
     useImperativeHandle(ref, () => ({
       sendCommand: (command: string) => {
-        const h = handlersRef.current.get(activeId) ?? handlersRef.current.values().next().value;
+        const h = handlersRef.current.get(activeId) ?? handlersRef.current.get(CONSOLE_TAB_ID);
         h?.send(command);
       },
-      writeOutput: (text: string) => {
-        const h = handlersRef.current.get(activeId) ?? handlersRef.current.values().next().value;
-        h?.write(text);
+      runInOsTerminal: (command: string) => {
+        const existing = tabs.find((t) => t.kind === 'os');
+        if (existing) {
+          setActiveId(existing.id);
+          const h = handlersRef.current.get(existing.id);
+          if (h) h.send(command);
+          else pendingOsSendRef.current = command;
+          return;
+        }
+        pendingOsSendRef.current = command;
+        ensureOsTab();
+      },
+      writeOutput: (text: string, focusConsole = false) => {
+        if (focusConsole) setActiveId(CONSOLE_TAB_ID);
+        const h = handlersRef.current.get(CONSOLE_TAB_ID);
+        if (h) h.write(text);
+        else pendingConsoleWritesRef.current.push(text);
       },
       requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => {
-        const h = handlersRef.current.get(activeId) ?? handlersRef.current.values().next().value;
-        h?.requestInput(count, promptText, mode);
+        setActiveId(CONSOLE_TAB_ID);
+        const h = handlersRef.current.get(CONSOLE_TAB_ID);
+        if (h) h.requestInput(count, promptText, mode);
+        else pendingInputRef.current = { count, promptText, mode };
       },
       reconnect: () => {
         setAttemptKey((k) => k + 1);
       },
     }));
 
-    const activeMode: TermMode = modes[activeId] ?? 'browser';
+    const activeTab = tabs.find((t) => t.id === activeId) ?? tabs[0];
+    const activeMode: TermMode = activeTab?.kind === 'console' ? 'browser' : (modes[activeId] ?? 'connecting');
 
-    const addTab = () => {
+    const addOsTab = () => {
       const id = nextId;
       setNextId((n) => n + 1);
-      setTabs((prev) => [...prev, { id, name: `term ${id}` }]);
+      setTabs((prev) => [...prev, { id, name: `os ${id}`, kind: 'os' }]);
       setActiveId(id);
     };
 
     const closeTab = (id: number) => {
-      handlersRef.current.delete(id);
-      if (tabs.length <= 1) {
+      if (id === CONSOLE_TAB_ID) {
         onClose?.();
         return;
       }
+      handlersRef.current.delete(id);
       const next = tabs.filter((t) => t.id !== id);
       setTabs(next);
-      if (activeId === id) setActiveId(next[next.length - 1].id);
+      if (activeId === id) setActiveId(next[next.length - 1]?.id ?? CONSOLE_TAB_ID);
     };
+
+    const canNativeShell = isTauriNative() || shouldAttemptOsWs(bridgeUrl);
 
     return (
       <section className="pane terminal-pane" aria-label="Integrated Terminal">
@@ -595,26 +675,28 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
                 className={`term-tab ${t.id === activeId ? 'active' : ''}`}
                 onClick={() => setActiveId(t.id)}
               >
-                <Icon name="terminal" size={13} />
-                <span>{modes[t.id] === 'os' ? `os ${t.id}` : t.name}</span>
-                <button
-                  type="button"
-                  className="term-tab-close"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeTab(t.id);
-                  }}
-                  title="Close terminal"
-                >
-                  <Icon name="close" size={12} />
-                </button>
+                <Icon name={t.kind === 'console' ? 'play_circle' : 'terminal'} size={13} />
+                <span>{t.kind === 'console' ? 'Run Output' : (modes[t.id] === 'os' ? `os ${t.id}` : t.name)}</span>
+                {t.kind !== 'console' && (
+                  <button
+                    type="button"
+                    className="term-tab-close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeTab(t.id);
+                    }}
+                    title="Close terminal"
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                )}
               </div>
             ))}
             <button
               type="button"
               className="clay-icon-btn xs"
-              onClick={addTab}
-              title="New Terminal (+)"
+              onClick={addOsTab}
+              title={canNativeShell ? 'New OS Terminal (PowerShell / Bash)' : 'New Terminal'}
               aria-label="New terminal"
             >
               <Icon name="add" size={15} />
@@ -624,11 +706,23 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
           <div className="pane-actions term-actions">
             <span
               className={`term-mode-badge ${activeMode === 'os' ? 'is-os' : 'is-browser'}`}
-              title={activeMode === 'os' ? 'Connected to real OS PTY shell' : 'Zero-setup in-browser terminal'}
+              title={
+                activeTab?.kind === 'console'
+                  ? 'Interactive Run & Trace console (supports input(), scanf(), cin)'
+                  : activeMode === 'os'
+                  ? 'Connected to real OS PTY shell'
+                  : 'Zero-setup in-browser console'
+              }
             >
-              {activeMode === 'os' ? 'OS Terminal' : activeMode === 'connecting' ? 'Connecting…' : 'Browser Mode'}
+              {activeTab?.kind === 'console'
+                ? 'Run Console'
+                : activeMode === 'os'
+                ? 'OS Terminal'
+                : activeMode === 'connecting'
+                ? 'Connecting…'
+                : 'Console'}
             </span>
-            {activeMode === 'browser' && onOpenSetup && (
+            {!isTauriNative() && activeMode !== 'os' && onOpenSetup && (
               <button
                 type="button"
                 className="term-setup-btn"
@@ -651,6 +745,7 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
             <SingleXterm
               key={t.id}
               id={t.id}
+              kind={t.kind}
               active={t.id === activeId}
               theme={theme}
               bridgeUrl={bridgeUrl}
@@ -663,6 +758,7 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
               onChangeLanguage={onChangeLanguage}
               onOpenSetup={onOpenSetup}
               registerHandlers={registerHandlers}
+              unregisterHandlers={unregisterHandlers}
             />
           ))}
         </div>
