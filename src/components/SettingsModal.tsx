@@ -1,5 +1,5 @@
-import React from 'react';
-import { FREE_AI_PRESETS } from '../generator/aiClient';
+import React, { useState } from 'react';
+import { FREE_AI_PRESETS, testAIConnection } from '../generator/aiClient';
 import { AppSettings, GCCBridgeStatus } from '../types';
 import { Icon } from './Icon';
 
@@ -20,14 +20,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   gccStatus,
   onRecheckGCC,
 }) => {
+  const [testState, setTestState] = useState<{ busy: boolean; ok?: boolean; msg?: string }>({ busy: false });
+
   if (!open) return null;
 
-  const updateAI = (patch: Partial<AppSettings['ai']>) =>
+  const updateAI = (patch: Partial<AppSettings['ai']>) => {
+    setTestState({ busy: false });
     onChange({ ...settings, ai: { ...settings.ai, ...patch } });
+  };
+
+  const handleTestKey = async () => {
+    setTestState({ busy: true });
+    const res = await testAIConnection(settings.ai);
+    setTestState({ busy: false, ok: res.ok, msg: res.message });
+    if (res.ok && res.modelUsed && res.modelUsed !== settings.ai.model) {
+      onChange({ ...settings, ai: { ...settings.ai, model: res.modelUsed } });
+    }
+  };
 
   const activePreset =
-    FREE_AI_PRESETS.find((p) => settings.ai.endpoint.includes(new URL(p.endpoint).hostname)) ??
-    FREE_AI_PRESETS[0];
+    FREE_AI_PRESETS.find((p) => {
+      try { return settings.ai.endpoint.includes(new URL(p.endpoint).hostname); } catch { return false; }
+    }) ?? FREE_AI_PRESETS[0];
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -153,15 +167,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <label className="field-label">
-              API Key ({activePreset.label})
+              {activePreset.keyless ? 'API Key (not required for Ollama!)' : `API Key (${activePreset.label})`}
               <div className="ai-key-row">
                 <input
                   type="password"
                   className="text-input"
                   value={settings.ai.apiKey}
                   onChange={(e) => updateAI({ apiKey: e.target.value })}
-                  placeholder="Paste your free API key"
+                  placeholder={activePreset.keyless ? 'Leave blank — no key needed' : 'Paste your free API key (auto-detects provider)'}
                 />
+                <button
+                  type="button"
+                  className="clay-btn sm"
+                  onClick={handleTestKey}
+                  disabled={testState.busy}
+                  style={{ whiteSpace: 'nowrap' }}
+                >
+                  <Icon name="check_circle" size={14} /> {testState.busy ? 'Testing…' : 'Test'}
+                </button>
                 <a
                   href={activePreset.keyUrl}
                   target="_blank"
@@ -169,10 +192,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="clay-btn sm"
                   style={{ whiteSpace: 'nowrap', textDecoration: 'none' }}
                 >
-                  <Icon name="open_in_new" size={14} /> Get Free Key
+                  <Icon name="open_in_new" size={14} /> {activePreset.keyless ? 'Get Ollama' : 'Get Free Key'}
                 </a>
               </div>
             </label>
+            {testState.msg && (
+              <div className="muted-sm" style={{ color: testState.ok ? '#30d158' : '#ff453a', marginTop: 4 }}>
+                {testState.msg}
+              </div>
+            )}
           </div>
         </div>
       </div>

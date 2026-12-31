@@ -17,7 +17,7 @@ import { TUTORIAL_STEPS, TutorialOverlay } from './components/TutorialOverlay';
 import { buildRealtimePreview, traceC } from './engine';
 import { checkGCCBridge } from './engine/gccClient';
 import { isTauriNative, nativeSaveRunFile } from './native/tauriBridge';
-import { explainStepWithAI } from './generator/aiClient';
+import { explainStepWithAI, normalizeAISettings } from './generator/aiClient';
 import { getLanguageSpec, LANGUAGES } from './languages/registry';
 import {
   detectLanguageFromName,
@@ -80,7 +80,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   ai: {
     provider: 'gemini',
     endpoint: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-flash-lite-latest',
     apiKey: '',
   },
 };
@@ -90,7 +90,8 @@ function loadSettings(): AppSettings {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw);
-    return { ...DEFAULT_SETTINGS, ...parsed, ai: { ...DEFAULT_SETTINGS.ai, ...(parsed.ai || {}) } };
+    const mergedAi = normalizeAISettings({ ...DEFAULT_SETTINGS.ai, ...(parsed.ai || {}) });
+    return { ...DEFAULT_SETTINGS, ...parsed, ai: mergedAi };
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -707,12 +708,6 @@ export const App: React.FC = () => {
 
   const handleExplainStep = async () => {
     if (!activeStep) return;
-    if (!settings.ai.apiKey.trim()) {
-      setAiNote(null);
-      setSettingsOpen(true);
-      setNotice('Paste a free Gemini or Groq API key in Settings to use AI Explain.');
-      return;
-    }
     setAiLoading(true);
     setAiNote(null);
     try {
@@ -725,7 +720,7 @@ export const App: React.FC = () => {
       const reply = await explainStepWithAI(language, activeStep.line, lineText, varsSummary, code, settings.ai);
       setAiNote(reply);
     } catch (err) {
-      setAiNote(err instanceof Error ? err.message : 'AI request failed');
+      setAiNote(err instanceof Error ? err.message : 'Could not explain step.');
     } finally {
       setAiLoading(false);
     }

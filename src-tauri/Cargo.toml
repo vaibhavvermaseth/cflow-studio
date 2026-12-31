@@ -1,6 +1,6 @@
 [package]
 name = "cflow-studio"
-version = "0.5.3"
+version = "0.5.4"
 description = "Beginner-friendly native desktop code editor, real OS terminal, compiler runner, and animated flowchart visualizer."
 authors = ["vaibhavvermaseth"]
 edition = "2021"
