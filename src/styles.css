@@ -1237,7 +1237,16 @@ html[data-theme='dark'] .tok-num { color: #fb923c; }
   to { stroke-dashoffset: 0; }
 }
 
-.cfg-edge-label { font-size: 9.5px; font-weight: 600; fill: var(--muted); font-family: var(--sans); }
+.cfg-edge-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: var(--muted);
+  font-family: var(--sans);
+  paint-order: stroke;
+  stroke: var(--bg-panel, #111113);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+}
 .cfg-edge-label.true { fill: var(--ok); }
 .cfg-edge-label.false { fill: var(--danger); }
 .cfg-edge-label.loop_back { fill: var(--loop-edge); }
