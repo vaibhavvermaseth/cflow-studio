@@ -1,0 +1,152 @@
+import { Diagnostic, LanguageId, TraceResult } from '../types';
+import { buildAllCFGs } from './cfg';
+import { analyzeComplexity } from './complexity';
+import { callGCCBridge, normalizeGCCSteps } from './gccClient';
+import { interpretC } from './interpreter';
+import { adaptToC } from './multiEngine';
+import { parseC } from './parser';
+
+export interface TraceOptions {
+  language?: LanguageId;
+  stdin?: string;
+  preferGCC?: boolean;
+  bridgeUrl?: string;
+  maxSteps?: number;
+}
+
+export async function traceC(code: string, options: TraceOptions = {}): Promise<TraceResult> {
+  const startMs = performance.now();
+  const language: LanguageId = options.language ?? 'c';
+  const stdin = options.stdin ?? '';
+  const maxSteps = options.maxSteps ?? 400;
+  const preferGCC = options.preferGCC ?? true;
+  const bridgeUrl = options.bridgeUrl ?? '';
+
+  // Adapt C++, Java, JavaScript, or Python cleanly to our shared AST/CFG/Tracer/Big-O engine
+  const adaptedCode = adaptToC(language, code);
+
+  const parsed = parseC(adaptedCode);
+  const diagnostics: Diagnostic[] = parsed.errors.map((e) => ({
+    line: e.line,
+    severity: 'error',
+    message: e.message,
+    source: 'parser',
+  }));
+
+  const cfg = parsed.program
+    ? buildAllCFGs(parsed.program, language)
+    : { flowgraphs: {}, lineToNode: {} };
+  const mainFlowgraph =
+    cfg.flowgraphs['main'] ??
+    Object.values(cfg.flowgraphs)[0] ?? {
+      funcName: 'main',
+      nodes: [],
+      edges: [],
+      width: 300,
+      height: 180,
+    };
+
+  const localRun = parsed.program
+    ? interpretC(parsed.program, { stdin, maxSteps, collectSteps: true, lineToNode: cfg.lineToNode })
+    : {
+        ok: false,
+        steps: [],
+        stdout: '',
+        exitCode: null,
+        ops: {
+          assignments: 0, comparisons: 0, arithmetic: 0, logical: 0,
+          loopIterations: 0, functionCalls: 0, ioOps: 0, memoryOps: 0, total: 0,
+        },
+        peakBytes: 0,
+        peakCallDepth: 0,
+        truncated: false,
+        error: parsed.errors[0]?.message ?? 'Syntax error',
+        errorLine: parsed.errors[0]?.line ?? 1,
+      };
+
+  const complexity = parsed.program
+    ? analyzeComplexity(parsed.program, localRun.ops, localRun.peakBytes, localRun.peakCallDepth, stdin)
+    : {
+        timeBigO: '—', timeClass: 'Unknown', timeFormula: 'Fix syntax errors to analyze',
+        timeSteps: [], spaceBigO: '—', spaceClass: 'Unknown', spaceFormula: '—', spaceSteps: [],
+        maxLoopDepth: 0, hasRecursion: false, recursionPattern: 'none' as const,
+        hasDynamicOrNArray: false, inputVarName: null, growthSamples: [], referenceCurves: [],
+        summary: 'Fix syntax errors to analyze complexity.',
+      };
+
+  // Run native Desktop toolchain when available (gcc, g++, python3, node, java)
+  if (preferGCC) {
+    const bridgeRes = await callGCCBridge(code, stdin, bridgeUrl, Math.min(maxSteps, 140), language);
+    // Guard against an older C-only bridge instance still running in memory
+    const isStaleBridgeForLang = language !== 'c' && bridgeRes && !bridgeRes.runtimeLabel;
+    if (bridgeRes && !isStaleBridgeForLang) {
+      if (bridgeRes.compileError) {
+        return {
+          ok: false,
+          backend: language === 'c' ? 'gcc' : 'native',
+          backendLabel: bridgeRes.runtimeLabel || `${language.toUpperCase()} error`,
+          code,
+          steps: localRun.steps,
+          flowgraphs: cfg.flowgraphs,
+          mainFlowgraph,
+          stdout: '',
+          exitCode: null,
+          diagnostics: bridgeRes.diagnostics ?? diagnostics,
+          complexity,
+          durationMs: Math.round(performance.now() - startMs),
+          error: bridgeRes.diagnostics?.[0]?.message ?? bridgeRes.stderr ?? 'Execution failed',
+        };
+      }
+
+      if (bridgeRes.ok) {
+        const mergedDiags = [...(bridgeRes.diagnostics ?? [])];
+        const codeLines = code.split('\n');
+        let steps = localRun.steps;
+        if ((!localRun.ok || localRun.steps.length === 0) && bridgeRes.rawSteps && bridgeRes.rawSteps.length > 0) {
+          steps = normalizeGCCSteps(bridgeRes.rawSteps, codeLines, cfg.lineToNode, bridgeRes.stdout ?? '');
+        }
+        return {
+          ok: true,
+          backend: language === 'c' ? 'gcc' : 'native',
+          backendLabel: bridgeRes.runtimeLabel || `${language.toUpperCase()} (native)`,
+          code,
+          steps,
+          flowgraphs: cfg.flowgraphs,
+          mainFlowgraph,
+          stdout: bridgeRes.stdout ?? localRun.stdout,
+          exitCode: bridgeRes.exitCode ?? localRun.exitCode,
+          diagnostics: mergedDiags,
+          complexity,
+          truncated: localRun.truncated || bridgeRes.truncated,
+          durationMs: Math.round(performance.now() - startMs),
+        };
+      }
+    }
+  }
+
+  if (!localRun.ok && localRun.error) {
+    diagnostics.push({
+      line: localRun.errorLine ?? 1,
+      severity: 'error',
+      message: localRun.error,
+      source: 'runtime',
+    });
+  }
+
+  return {
+    ok: localRun.ok,
+    backend: 'builtin',
+    backendLabel: `Built-in ${language.toUpperCase()} Engine (Offline)`,
+    code,
+    steps: localRun.steps,
+    flowgraphs: cfg.flowgraphs,
+    mainFlowgraph,
+    stdout: localRun.stdout,
+    exitCode: localRun.exitCode,
+    diagnostics,
+    complexity,
+    truncated: localRun.truncated,
+    durationMs: Math.round(performance.now() - startMs),
+    error: localRun.ok ? undefined : localRun.error,
+  };
+}

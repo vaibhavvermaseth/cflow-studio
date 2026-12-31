@@ -1,0 +1,29 @@
+{
+  "name": "cflow-studio",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "C-first step-by-step code-to-flowchart simulator, live memory visualizer, and Big-O complexity tutor for Desktop and Android.",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host --port 4173",
+    "bridge": "node server/gcc-bridge.mjs",
+    "start": "bash scripts/start.sh",
+    "test": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}
