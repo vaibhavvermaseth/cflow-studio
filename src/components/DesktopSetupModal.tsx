@@ -24,10 +24,10 @@ const OS_CONFIG: Record<
   windows: {
     label: 'Windows',
     installTitle: 'Install Python + Node.js LTS via PowerShell (auto-adds both to PATH)',
-    installCmd: 'winget install -e --id Python.Python.3.12 && winget install -e --id OpenJS.NodeJS.LTS',
+    installCmd: 'winget install -e --id Python.Python.3.12; winget install -e --id OpenJS.NodeJS.LTS',
     installHint:
       'Note: `npm` comes with Node.js (not Python). Or download both installers below — in the Python installer, check "Add python.exe to PATH".',
-    verifyCmd: 'python --version && node -v && npm -v',
+    verifyCmd: 'python --version; node -v; npm.cmd -v',
     verifyExpected: 'Python 3.12.x   v22.x.x   10.x.x',
     pathTip: 'Always close and reopen PowerShell / CMD after installing or editing PATH. If PowerShell blocks `npm`, run `npm.cmd start`.',
     compilersNote:
@@ -80,7 +80,7 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
     osTab === 'windows' ? 'setup-windows.ps1' : 'setup-unix.sh';
   const autoCmd =
     osTab === 'windows'
-      ? 'iwr https://cflow-studio.netlify.app/setup/setup-windows.ps1 -OutFile setup-cflow.ps1; powershell -ExecutionPolicy Bypass -File .\\setup-cflow.ps1'
+      ? 'curl.exe -fsSL https://cflow-studio.netlify.app/setup/setup-windows.ps1 -o setup-cflow.ps1; powershell -ExecutionPolicy Bypass -File .\\setup-cflow.ps1'
       : 'curl -fsSL https://cflow-studio.netlify.app/setup/setup-unix.sh -o setup-cflow.sh && bash setup-cflow.sh';
 
   const copyText = (key: string, text: string) => {
@@ -187,7 +187,7 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
             </div>
             <p className="setup-hint">
               {osTab === 'windows'
-                ? 'Paste into PowerShell and press Enter. The script is saved visibly as setup-cflow.ps1 so you can inspect it anytime.'
+                ? 'Paste into PowerShell (Windows 10/11). Using CMD? Replace ";" with "&&". Saved as setup-cflow.ps1 so you can inspect it.'
                 : 'Paste into Terminal and press Enter. The script is saved visibly as setup-cflow.sh so you can inspect it anytime.'}
             </p>
           </div>
@@ -346,12 +346,23 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
               </div>
             </div>
             <div className="setup-cmd-row">
-              <code>git clone https://github.com/vaibhavvermaseth/cflow-studio.git &amp;&amp; cd cflow-studio</code>
-              <CopyBtn id="clone" text="git clone https://github.com/vaibhavvermaseth/cflow-studio.git && cd cflow-studio" />
+              <code>
+                {osTab === 'windows'
+                  ? 'git clone https://github.com/vaibhavvermaseth/cflow-studio.git; cd cflow-studio'
+                  : 'git clone https://github.com/vaibhavvermaseth/cflow-studio.git && cd cflow-studio'}
+              </code>
+              <CopyBtn
+                id="clone"
+                text={
+                  osTab === 'windows'
+                    ? 'git clone https://github.com/vaibhavvermaseth/cflow-studio.git; cd cflow-studio'
+                    : 'git clone https://github.com/vaibhavvermaseth/cflow-studio.git && cd cflow-studio'
+                }
+              />
             </div>
             <div className="setup-cmd-row">
-              <code>npm install &amp;&amp; npm start</code>
-              <CopyBtn id="run" text="npm install && npm start" />
+              <code>{osTab === 'windows' ? 'npm.cmd install; npm.cmd start' : 'npm install && npm start'}</code>
+              <CopyBtn id="run" text={osTab === 'windows' ? 'npm.cmd install; npm.cmd start' : 'npm install && npm start'} />
             </div>
             <p className="setup-hint">
               Open <code>http://localhost:5173</code> — the terminal badge will switch from{' '}

@@ -1,17 +1,17 @@
 ﻿# ==============================================================================
-# CFlow Studio — One-Command Windows Setup Script
-# Installs Git, Python 3.12, and Node.js LTS (if missing), fixes PATH
-# automatically, clones/updates the repo, installs packages, and starts the app.
-# Run in PowerShell:
-#   powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1
+# CFlow Studio - One-Command Windows Setup Script
+# Installs Git, Python 3.12, and Node.js LTS (if missing), updates User PATH,
+# clones/updates the repo, installs packages, and starts the local app.
+# Works safely in Windows PowerShell 5.1 and PowerShell 7 (including when the
+# Microsoft Store "python.exe" stub exists).
 # ==============================================================================
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 
 Write-Host ""
 Write-Host "=== CFlow Studio Automatic Windows Setup ===" -ForegroundColor Cyan
-Write-Host "This script installs missing tools (Git, Python 3.12, Node.js LTS)," -ForegroundColor Gray
-Write-Host "updates your User PATH, clones CFlow Studio, and starts the local app." -ForegroundColor Gray
+Write-Host "Installing any missing tools (Git, Python 3.12, Node.js LTS)," -ForegroundColor Gray
+Write-Host "updating User PATH, cloning CFlow Studio, and starting the app." -ForegroundColor Gray
 Write-Host ""
 
 function Refresh-SessionPath {
@@ -22,7 +22,7 @@ function Refresh-SessionPath {
 
 function Add-ToUserPath {
     param([string]$Dir)
-    if (-not (Test-Path $Dir)) { return }
+    if (-not $Dir -or -not (Test-Path $Dir)) { return }
     $current = [System.Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $current) { $current = "" }
     $parts = $current -split ";" | Where-Object { $_ -ne "" }
@@ -39,60 +39,94 @@ function Has-Cmd {
     return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
 }
 
+function Get-CmdVersion {
+    param([string]$Exe, [string[]]$ArgsList)
+    try {
+        if (-not (Has-Cmd $Exe)) { return "" }
+        $cmd = Get-Command $Exe -ErrorAction SilentlyContinue
+        # Skip the fake Microsoft Store WindowsApps alias for python/python3
+        if ($cmd.Source -and ($cmd.Source -match "WindowsApps\\python")) { return "" }
+        $out = & $Exe @ArgsList 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { return "" }
+        $first = ($out -split "`r?`n" | Where-Object { $_.Trim() -ne "" } | Select-Object -First 1)
+        if ($first) { return $first.Trim() }
+        return ""
+    } catch {
+        return ""
+    }
+}
+
 function Install-WithWinget {
-    param([string]$Id, [string]$Label)
+    param([string]$Id, [string]$Label, [string]$FallbackUrl)
     if (-not (Has-Cmd "winget")) {
-        Write-Host "[!] winget is not available on this Windows version." -ForegroundColor Yellow
-        Write-Host "    Install $Label manually from its official website, then re-run this script." -ForegroundColor Yellow
-        throw "winget missing"
+        Write-Host "[!] winget is not available on this Windows PC." -ForegroundColor Yellow
+        Write-Host "    Please install $Label from: $FallbackUrl" -ForegroundColor Yellow
+        return $false
     }
     Write-Host "[*] Installing $Label ($Id)..." -ForegroundColor Cyan
-    winget install -e --id $Id --accept-source-agreements --accept-package-agreements
+    & winget install -e --id $Id --accept-source-agreements --accept-package-agreements
     Refresh-SessionPath
+    return $true
 }
 
 # 1) Git
-if (Has-Cmd "git") {
-    Write-Host "[OK] Git found: $(git --version)" -ForegroundColor Green
+$gitVer = Get-CmdVersion "git" @("--version")
+if ($gitVer) {
+    Write-Host "[OK] Git found: $gitVer" -ForegroundColor Green
 } else {
-    Install-WithWinget "Git.Git" "Git for Windows"
+    Install-WithWinget "Git.Git" "Git for Windows" "https://git-scm.com/download/win" | Out-Null
     Add-ToUserPath "C:\Program Files\Git\cmd"
 }
 
-# 2) Python 3.12
-if ((Has-Cmd "python") -and ((python --version 2>&1) -match "Python 3\.")) {
-    Write-Host "[OK] Python found: $(python --version)" -ForegroundColor Green
+# 2) Python 3.12 (ignores the fake Microsoft Store WindowsApps stub!)
+$pyVer = Get-CmdVersion "python" @("--version")
+if (-not ($pyVer -match "Python 3\.")) {
+    $pyVer = Get-CmdVersion "py" @("-3", "--version")
+}
+if ($pyVer -match "Python 3\.") {
+    Write-Host "[OK] Python found: $pyVer" -ForegroundColor Green
 } else {
-    Install-WithWinget "Python.Python.3.12" "Python 3.12"
+    Install-WithWinget "Python.Python.3.12" "Python 3.12" "https://www.python.org/downloads/" | Out-Null
     $pyDirs = @(
         "$env:LOCALAPPDATA\Programs\Python\Python312",
         "$env:LOCALAPPDATA\Programs\Python\Python312\Scripts",
         "$env:LOCALAPPDATA\Programs\Python\Python313",
-        "$env:LOCALAPPDATA\Programs\Python\Python313\Scripts"
+        "$env:LOCALAPPDATA\Programs\Python\Python313\Scripts",
+        "$env:LOCALAPPDATA\Programs\Python\Python311",
+        "$env:LOCALAPPDATA\Programs\Python\Python311\Scripts"
     )
     foreach ($d in $pyDirs) { Add-ToUserPath $d }
 }
 
 # 3) Node.js LTS (includes npm)
-if ((Has-Cmd "node") -and (Has-Cmd "npm.cmd")) {
-    Write-Host "[OK] Node.js found: $(node -v) | npm: $(npm.cmd -v)" -ForegroundColor Green
+$nodeVer = Get-CmdVersion "node" @("-v")
+$npmVer  = Get-CmdVersion "npm.cmd" @("-v")
+if ($nodeVer -and $npmVer) {
+    Write-Host "[OK] Node.js found: $nodeVer | npm: $npmVer" -ForegroundColor Green
 } else {
-    Install-WithWinget "OpenJS.NodeJS.LTS" "Node.js LTS (includes npm)"
+    Install-WithWinget "OpenJS.NodeJS.LTS" "Node.js LTS (includes npm)" "https://nodejs.org/" | Out-Null
     Add-ToUserPath "C:\Program Files\nodejs"
 }
 
-# Re-check tools after PATH refresh
+# Final verification after PATH refresh
 Refresh-SessionPath
-Write-Host ""
-Write-Host "--- Verifying Installed Tools ---" -ForegroundColor Cyan
-if (Has-Cmd "git")       { Write-Host "  git    : $(git --version)" -ForegroundColor Green }       else { Write-Host "  git    : MISSING" -ForegroundColor Red }
-if (Has-Cmd "python")    { Write-Host "  python : $(python --version)" -ForegroundColor Green }    else { Write-Host "  python : MISSING (reopen PowerShell after install)" -ForegroundColor Red }
-if (Has-Cmd "node")      { Write-Host "  node   : $(node -v)" -ForegroundColor Green }             else { Write-Host "  node   : MISSING (reopen PowerShell after install)" -ForegroundColor Red }
-if (Has-Cmd "npm.cmd")   { Write-Host "  npm    : $(npm.cmd -v)" -ForegroundColor Green }          else { Write-Host "  npm    : MISSING (reopen PowerShell after install)" -ForegroundColor Red }
+$gitVer  = Get-CmdVersion "git" @("--version")
+$pyVer   = Get-CmdVersion "python" @("--version")
+if (-not $pyVer) { $pyVer = Get-CmdVersion "py" @("-3", "--version") }
+$nodeVer = Get-CmdVersion "node" @("-v")
+$npmVer  = Get-CmdVersion "npm.cmd" @("-v")
 
-if (-not (Has-Cmd "git") -or -not (Has-Cmd "node") -or -not (Has-Cmd "npm.cmd")) {
+Write-Host ""
+Write-Host "--- Verification Summary ---" -ForegroundColor Cyan
+if ($gitVer)  { Write-Host "  git    : $gitVer"  -ForegroundColor Green } else { Write-Host "  git    : MISSING -> https://git-scm.com/download/win" -ForegroundColor Red }
+if ($pyVer)   { Write-Host "  python : $pyVer"   -ForegroundColor Green } else { Write-Host "  python : MISSING -> https://www.python.org/downloads/ (check Add python.exe to PATH)" -ForegroundColor Red }
+if ($nodeVer) { Write-Host "  node   : $nodeVer" -ForegroundColor Green } else { Write-Host "  node   : MISSING -> https://nodejs.org/" -ForegroundColor Red }
+if ($npmVer)  { Write-Host "  npm    : $npmVer"  -ForegroundColor Green } else { Write-Host "  npm    : MISSING -> https://nodejs.org/" -ForegroundColor Red }
+
+if (-not $gitVer -or -not $nodeVer -or -not $npmVer) {
     Write-Host ""
-    Write-Host "[!] Please close this window, open a NEW PowerShell window, and run this script again." -ForegroundColor Yellow
+    Write-Host "[!] Close this window, open a NEW PowerShell window, and run this script again." -ForegroundColor Yellow
+    Write-Host "    (New installs sometimes need a fresh PowerShell window to finish registering PATH.)" -ForegroundColor Gray
     exit 1
 }
 
@@ -105,16 +139,24 @@ Write-Host ""
 if (Test-Path (Join-Path $repoDir "package.json")) {
     Write-Host "[*] Updating existing CFlow Studio in $repoDir..." -ForegroundColor Cyan
     Set-Location $repoDir
-    git pull --ff-only origin main
+    & git pull --ff-only origin main
 } else {
     Write-Host "[*] Cloning CFlow Studio into $repoDir..." -ForegroundColor Cyan
-    git clone https://github.com/vaibhavvermaseth/cflow-studio.git $repoDir
+    & git clone https://github.com/vaibhavvermaseth/cflow-studio.git $repoDir
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[!] git clone failed. Check your internet connection and retry." -ForegroundColor Red
+        exit 1
+    }
     Set-Location $repoDir
 }
 
 # 5) Install npm dependencies
 Write-Host "[*] Installing project dependencies (npm.cmd install)..." -ForegroundColor Cyan
-npm.cmd install
+& npm.cmd install
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[!] npm install failed. Check the error above." -ForegroundColor Red
+    exit 1
+}
 
 Write-Host ""
 Write-Host "=====================================================" -ForegroundColor Green
@@ -129,6 +171,6 @@ Write-Host ""
 $launch = Read-Host "Start CFlow Studio now? (Y/n)"
 if ($launch -eq "" -or $launch -match "^[Yy]") {
     Write-Host "[*] Starting bridge + dev server (keep this window open)..." -ForegroundColor Cyan
-    Start-Process "http://localhost:5173"
-    npm.cmd start
+    Write-Host "[*] Once you see Local: http://localhost:5173/ open it in your browser." -ForegroundColor Cyan
+    & npm.cmd start
 }
