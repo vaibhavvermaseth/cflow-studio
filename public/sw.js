@@ -19,7 +19,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/setup/')) return;
   if (event.request.method !== 'GET') return;
 
   // Network-first for HTML documents so rebuilds never serve stale JS bundle hashes

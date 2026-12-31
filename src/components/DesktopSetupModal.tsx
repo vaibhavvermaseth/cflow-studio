@@ -71,8 +71,17 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
 }) => {
   const [osTab, setOsTab] = useState<OsTab>(detectDefaultOs);
   const [copiedKey, setCopiedKey] = useState('');
+  const [showManualSteps, setShowManualSteps] = useState(false);
   const [showManualPath, setShowManualPath] = useState(true);
   const info = OS_CONFIG[osTab];
+  const autoScriptUrl =
+    osTab === 'windows' ? '/setup/setup-windows.ps1' : '/setup/setup-unix.sh';
+  const autoScriptName =
+    osTab === 'windows' ? 'setup-windows.ps1' : 'setup-unix.sh';
+  const autoCmd =
+    osTab === 'windows'
+      ? 'iwr https://cflow-studio.netlify.app/setup/setup-windows.ps1 -OutFile setup-cflow.ps1; powershell -ExecutionPolicy Bypass -File .\\setup-cflow.ps1'
+      : 'curl -fsSL https://cflow-studio.netlify.app/setup/setup-unix.sh -o setup-cflow.sh && bash setup-cflow.sh';
 
   const copyText = (key: string, text: string) => {
     navigator.clipboard
@@ -150,6 +159,51 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
             ))}
           </div>
 
+          {/* Recommended: 1-Command Auto-Setup Script */}
+          <div className="setup-auto-card">
+            <div className="setup-auto-top">
+              <div className="setup-auto-title">
+                <span className="setup-auto-badge">RECOMMENDED</span>
+                <strong>One-Command Automatic Setup ({info.label})</strong>
+              </div>
+              <a
+                href={autoScriptUrl}
+                download={autoScriptName}
+                className="clay-btn xs"
+                title={`Download ${autoScriptName} to inspect or run`}
+              >
+                <Icon name="download" size={13} />
+                <span>Download script</span>
+              </a>
+            </div>
+            <p className="setup-hint">
+              Installs missing <b>Git</b>, <b>Python</b>, and <b>Node.js (npm)</b>
+              {osTab === 'windows' ? ', automatically adds them to your User PATH,' : ' + compilers,'} clones
+              CFlow Studio into <code>Documents/cflow-studio</code>, installs dependencies, and starts the app.
+            </p>
+            <div className="setup-cmd-row">
+              <code>{autoCmd}</code>
+              <CopyBtn id="auto" text={autoCmd} />
+            </div>
+            <p className="setup-hint">
+              {osTab === 'windows'
+                ? 'Paste into PowerShell and press Enter. The script is saved visibly as setup-cflow.ps1 so you can inspect it anytime.'
+                : 'Paste into Terminal and press Enter. The script is saved visibly as setup-cflow.sh so you can inspect it anytime.'}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            className="setup-manual-toggle"
+            aria-expanded={showManualSteps}
+            onClick={() => setShowManualSteps((v) => !v)}
+          >
+            <span>Or follow the manual steps (incl. Add Python / Node.js to PATH)</span>
+            <Icon name={showManualSteps ? 'expand_less' : 'expand_more'} size={18} />
+          </button>
+
+          {showManualSteps && (
+            <>
           {/* Step 1: Install */}
           <div className="setup-step-card">
             <div className="setup-step-head">
@@ -300,11 +354,12 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
               <CopyBtn id="run" text="npm install && npm start" />
             </div>
             <p className="setup-hint">
-              Run <code>npm install &amp;&amp; npm start</code> inside the <code>cflow-studio</code> folder
-              (where <code>package.json</code> lives), then open <code>http://localhost:5173</code> — the
-              terminal badge will switch from <b>Browser Mode</b> to <b>OS Terminal</b>. {info.compilersNote}
+              Open <code>http://localhost:5173</code> — the terminal badge will switch from{' '}
+              <b>Browser Mode</b> to <b>OS Terminal</b>. {info.compilersNote}
             </p>
           </div>
+            </>
+          )}
         </div>
 
         <div className="setup-footer">

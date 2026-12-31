@@ -24,6 +24,20 @@ CFlow Studio now uses a **smart two-mode terminal** inside `xterm.js`:
 | **`Browser Mode`** *(blue pill)* | Automatically on **Netlify**, phones, tablets, or when no local bridge is running | **Zero setup on Windows, macOS, Linux, and Android.** Interactive prompt (`cflow>`), arrow-key history, `run [stdin]`, `stdin <vals>`, `lang <c\|cpp\|java\|js\|py>`, `status`, `setup`, `clear`, `help`, and bare numeric input forwarding. No failed WebSocket errors! |
 | **`OS Terminal`** *(green pill)* | Automatically when running locally (`http://localhost:5173` via `npm start`) | Real interactive shell (`bash` PTY on Linux/macOS, zero-dependency `powershell.exe` shell on native Windows), plus native `gcc`, `g++`, `gdb`, `python3`/`python`/`py`, `node`, and `java`. |
 
+### One-Command Automatic Setup Scripts (`public/setup/`)
+Instead of making beginners install Git, Python, and Node.js one by one or edit `PATH` manually, CFlow Studio now includes two readable, downloadable scripts served straight from the live site:
+
+- **Windows (`public/setup/setup-windows.ps1`):**
+  ```powershell
+  iwr https://cflow-studio.netlify.app/setup/setup-windows.ps1 -OutFile setup-cflow.ps1; powershell -ExecutionPolicy Bypass -File .\setup-cflow.ps1
+  ```
+  Automatically installs missing **Git**, **Python 3.12**, and **Node.js LTS (`npm`)** via `winget`, adds Python / Scripts / `C:\Program Files\nodejs` to the **User `PATH`**, clones/updates `~/Documents/cflow-studio`, runs `npm.cmd install`, verifies all tools, and offers to launch `npm.cmd start`.
+- **macOS / Linux (`public/setup/setup-unix.sh`):**
+  ```bash
+  curl -fsSL https://cflow-studio.netlify.app/setup/setup-unix.sh -o setup-cflow.sh && bash setup-cflow.sh
+  ```
+  Automatically installs missing tools via `brew` (macOS), `apt`, `dnf`, or `pacman`, clones/updates `~/Documents/cflow-studio`, runs `npm install`, and offers to launch `npm start`.
+
 ### Setup Guide Modal (Why We Don't Auto-Install Python)
 Instead of trying to bypass browser security, clicking **`Setup OS`** (or typing `setup` inside Browser Mode) opens the **OS Terminal & Python Setup Guide**:
 - Plainly explains why browsers forbid websites from silently installing PC software.
