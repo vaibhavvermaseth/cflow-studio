@@ -16,7 +16,7 @@ import { Icon } from './Icon';
 export interface TerminalHandle {
   sendCommand: (command: string) => void;
   writeOutput: (text: string) => void;
-  requestInput: (count: number, promptText?: string) => void;
+  requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => void;
   reconnect: () => void;
 }
 
@@ -116,7 +116,7 @@ interface SingleXtermProps {
     handlers: {
       send: (cmd: string) => void;
       write: (text: string) => void;
-      requestInput: (count: number, promptText?: string) => void;
+      requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => void;
     }
   ) => void;
 }
@@ -164,6 +164,7 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
     let mode: TermMode = 'connecting';
     let osOpened = false;
     let awaitingInput = false;
+    let inputAppendMode: 'replace' | 'append' = 'replace';
     let inputBuf = '';
     const history: string[] = [];
     let histIdx = -1;
@@ -362,14 +363,20 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
         if (awaitingInput) {
           awaitingInput = false;
           const val = line.trim();
-          const { onSetStdin: stdinCb, onRunCommand: runCb } = propsRef.current;
+          const { stdin: curStdin, onSetStdin: stdinCb, onRunCommand: runCb } = propsRef.current;
           term.writeln('');
-          stdinCb?.(val);
-          if (val) {
-            runCb?.(val);
+          if (inputAppendMode === 'append') {
+            const nextIn = curStdin ? `${curStdin}\n${val}` : val;
+            stdinCb?.(nextIn);
+            runCb?.(nextIn);
           } else {
-            term.writeln('\x1b[90m[Empty input — using 0]\x1b[0m');
-            runCb?.('0');
+            stdinCb?.(val);
+            if (val) {
+              runCb?.(val);
+            } else {
+              term.writeln('\x1b[90m[Empty input — using 0]\x1b[0m');
+              runCb?.('0');
+            }
           }
           return;
         }
@@ -382,6 +389,7 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
       } else if (data === '\x03') {
         inputBuf = '';
         awaitingInput = false;
+        if (inputAppendMode === 'append') propsRef.current.onSetStdin?.('');
         term.write('^C');
         prompt();
       } else if (data === '\x0c') {
@@ -432,9 +440,10 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
           term.write('\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ');
         }
       },
-      requestInput: (count: number, promptText?: string) => {
+      requestInput: (count: number, promptText?: string, inputMode: 'replace' | 'append' = 'replace') => {
         if (mode !== 'browser') return;
         awaitingInput = true;
+        inputAppendMode = inputMode;
         inputBuf = '';
         if (promptText) {
           term.write(`\r\n\x1b[32m${promptText.replace(/\r?\n/g, '\r\n')}\x1b[0m`);
@@ -443,7 +452,9 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
           term.write('\r\n');
         }
         term.writeln(
-          `\x1b[33m[scanf waiting for ${count} value${count === 1 ? '' : 's'} — type value(s) separated by spaces & press Enter]\x1b[0m`
+          inputMode === 'append'
+            ? `\x1b[33m[Waiting for input — type a line and press Enter, or Ctrl+C to stop]\x1b[0m`
+            : `\x1b[33m[scanf waiting for ${count} value${count === 1 ? '' : 's'} — type value(s) separated by spaces & press Enter]\x1b[0m`
         );
         term.write('\x1b[33minput\x1b[0m\x1b[90m>\x1b[0m ');
         term.focus();
@@ -514,7 +525,7 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
         {
           send: (cmd: string) => void;
           write: (text: string) => void;
-          requestInput: (count: number, promptText?: string) => void;
+          requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => void;
         }
       >
     >(new Map());
@@ -524,7 +535,7 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
       handlers: {
         send: (cmd: string) => void;
         write: (text: string) => void;
-        requestInput: (count: number, promptText?: string) => void;
+        requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => void;
       }
     ) => {
       handlersRef.current.set(id, handlers);
@@ -543,9 +554,9 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
         const h = handlersRef.current.get(activeId) ?? handlersRef.current.values().next().value;
         h?.write(text);
       },
-      requestInput: (count: number, promptText?: string) => {
+      requestInput: (count: number, promptText?: string, mode?: 'replace' | 'append') => {
         const h = handlersRef.current.get(activeId) ?? handlersRef.current.values().next().value;
-        h?.requestInput(count, promptText);
+        h?.requestInput(count, promptText, mode);
       },
       reconnect: () => {
         setAttemptKey((k) => k + 1);

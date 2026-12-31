@@ -8,6 +8,7 @@ import { interpretC } from './interpreter';
 import { runJsInSandbox } from './jsSandbox';
 import { adaptToC } from './multiEngine';
 import { parseC } from './parser';
+import { runPythonInPyodide } from './pyodideRunner';
 
 export interface TraceOptions {
   language?: LanguageId;
@@ -249,6 +250,49 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
         'This program uses advanced C (typedef struct / function pointers / vtables). Use the CFlow Studio Desktop App (Tauri) or local bridge with real GCC to compile & run it cleanly.',
       source: 'parser',
     });
+  }
+
+  // For Python offline (Netlify / Windows / Android browser), run REAL CPython 3 via Pyodide WASM
+  // with sys.settrace() + interactive line-by-line input() support — ZERO fake errors & real dicts/try/except!
+  if (language === 'python') {
+    const pyRes = await runPythonInPyodide(code, stdin, Math.min(maxSteps, 180));
+    if (pyRes) {
+      const codeLines = code.split('\n');
+      const steps =
+        pyRes.rawSteps.length > 0
+          ? normalizeGCCSteps(pyRes.rawSteps, codeLines, cfg.lineToNode, pyRes.stdout, pyRes.runtimeLabel)
+          : pyRes.ok
+          ? buildFallbackSteps(code, language, cfg.flowgraphs, pyRes.stdout, pyRes.exitCode)
+          : [];
+      const pyDiags: Diagnostic[] = pyRes.ok
+        ? []
+        : [
+            {
+              line: pyRes.errorLine ?? 1,
+              severity: 'error',
+              message: pyRes.stderr || 'Python runtime error',
+              source: 'runtime',
+            },
+          ];
+      return {
+        ok: pyRes.ok,
+        backend: 'builtin',
+        backendLabel: pyRes.runtimeLabel,
+        code,
+        steps,
+        flowgraphs: cfg.flowgraphs,
+        mainFlowgraph,
+        stdout: pyRes.stdout,
+        exitCode: pyRes.missingInputs > 0 ? null : pyRes.exitCode,
+        diagnostics: pyDiags,
+        complexity,
+        truncated: pyRes.truncated,
+        missingInputs: pyRes.missingInputs,
+        promptStdout: pyRes.promptStdout,
+        durationMs: pyRes.durationMs,
+        error: pyRes.ok ? undefined : pyRes.stderr,
+      };
+    }
   }
 
   // For JavaScript offline (Netlify / Windows / Android), execute complex modern JS

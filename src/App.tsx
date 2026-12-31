@@ -228,7 +228,8 @@ export const App: React.FC = () => {
         if (showInTerminal) {
           const printToTerm = () => {
             if (res.backend === 'builtin' && res.missingInputs && res.missingInputs > 0) {
-              termHandleRef.current?.requestInput(res.missingInputs, res.promptStdout);
+              const mode = targetLang === 'python' ? 'append' : 'replace';
+              termHandleRef.current?.requestInput(res.missingInputs, res.promptStdout, mode);
               return;
             }
             const lines: string[] = [

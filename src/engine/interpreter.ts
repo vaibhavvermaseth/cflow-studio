@@ -846,6 +846,18 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
           throw new ExitSignal(code);
         }
         if (callee === 'sqrt') return { kind: 'num', num: Math.sqrt(evalExpr(expr.args[0]).num), isFloat: true };
+        if (callee === 'input') {
+          if (expr.args[0]) {
+            const p = evalExpr(expr.args[0]);
+            if (p.str) stdout += p.str;
+          }
+          if (stdinPos >= stdinTokens.length) {
+            if (missingInputs === 0) promptStdout = stdout;
+            missingInputs++;
+            return { kind: 'str', num: 0, str: '' };
+          }
+          return { kind: 'str', num: 0, str: stdinTokens[stdinPos++] };
+        }
         if (callee === 'abs' || callee === 'labs' || callee === 'llabs') return { kind: 'num', num: Math.abs(evalExpr(expr.args[0]).num) };
         if (callee === 'fabs') return { kind: 'num', num: Math.abs(evalExpr(expr.args[0]).num), isFloat: true };
         if (callee === 'pow') return { kind: 'num', num: Math.pow(evalExpr(expr.args[0]).num, evalExpr(expr.args[1]).num), isFloat: true };
