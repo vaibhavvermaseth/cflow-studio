@@ -8,24 +8,52 @@ interface DesktopSetupModalProps {
 
 type OsTab = 'windows' | 'macos' | 'linux';
 
-const INSTALL_SNIPPETS: Record<OsTab, { title: string; cmd: string; runCmd: string; note: string }> = {
+const OS_CONFIG: Record<
+  OsTab,
+  {
+    label: string;
+    installTitle: string;
+    installCmd: string;
+    installHint: string;
+    verifyCmd: string;
+    verifyExpected: string;
+    pathTip: string;
+    compilersNote: string;
+  }
+> = {
   windows: {
-    title: 'Windows 10 / 11 (PowerShell)',
-    cmd: 'winget install -e --id Python.Python.3.12',
-    runCmd: 'npm install && npm start',
-    note: 'After installing Python (check "Add Python to PATH"), optionally install MinGW-w64 (or WSL Ubuntu) for native GCC/G++/GDB.',
+    label: 'Windows',
+    installTitle: 'Install via PowerShell (auto-adds to PATH)',
+    installCmd: 'winget install -e --id Python.Python.3.12',
+    installHint:
+      'Or download the installer from python.org below and make sure you check "Add python.exe to PATH" before clicking Install Now.',
+    verifyCmd: 'python --version',
+    verifyExpected: 'Python 3.12.x',
+    pathTip: 'Always close and reopen PowerShell / CMD after installing or editing PATH.',
+    compilersNote:
+      'Optional for native C/C++/GDB on Windows: install WSL Ubuntu (`wsl --install`) or MinGW-w64.',
   },
   macos: {
-    title: 'macOS (Terminal + Homebrew)',
-    cmd: 'brew install python node gcc',
-    runCmd: 'npm install && npm start',
-    note: 'Or install Xcode Command Line Tools with: xcode-select --install',
+    label: 'macOS',
+    installTitle: 'Install via Homebrew (Terminal)',
+    installCmd: 'brew install python node gcc',
+    installHint:
+      'If `brew` is not found on Apple Silicon Macs, add it to PATH with: echo \'eval "$(/opt/homebrew/bin/brew shellenv)"\' >> ~/.zprofile',
+    verifyCmd: 'python3 --version && which python3',
+    verifyExpected: 'Python 3.x.x  /opt/homebrew/bin/python3',
+    pathTip: 'Close and reopen Terminal after installing so your shell reloads PATH.',
+    compilersNote: 'You can also install Apple compilers with: xcode-select --install',
   },
   linux: {
-    title: 'Linux (Ubuntu / Debian)',
-    cmd: 'sudo apt update && sudo apt install -y python3 gcc g++ gdb nodejs npm',
-    runCmd: 'npm install && npm start',
-    note: 'Fedora: sudo dnf install python3 gcc g++ gdb nodejs npm',
+    label: 'Linux',
+    installTitle: 'Install via APT (Ubuntu / Debian)',
+    installCmd: 'sudo apt update && sudo apt install -y python3 gcc g++ gdb nodejs npm',
+    installHint:
+      'Fedora / RHEL: sudo dnf install python3 gcc g++ gdb nodejs npm   ·   Arch: sudo pacman -S python gcc gdb nodejs npm',
+    verifyCmd: 'python3 --version && which python3',
+    verifyExpected: 'Python 3.x.x  /usr/bin/python3',
+    pathTip: 'System packages on Linux automatically register python3 in /usr/bin (already on PATH).',
+    compilersNote: 'Includes native GCC, G++, GDB, Python, and Node.js for the full OS terminal.',
   },
 };
 
@@ -42,88 +70,230 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
   onRetryConnection,
 }) => {
   const [osTab, setOsTab] = useState<OsTab>(detectDefaultOs);
-  const [copied, setCopied] = useState<string>('');
-  const info = INSTALL_SNIPPETS[osTab];
+  const [copiedKey, setCopiedKey] = useState('');
+  const [showManualPath, setShowManualPath] = useState(true);
+  const info = OS_CONFIG[osTab];
 
   const copyText = (key: string, text: string) => {
-    navigator.clipboard?.writeText(text).then(() => {
-      setCopied(key);
-      window.setTimeout(() => setCopied(''), 1600);
-    }).catch(() => {});
+    navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopiedKey(key);
+        window.setTimeout(() => setCopiedKey(''), 1600);
+      })
+      .catch(() => {});
   };
 
+  const CopyBtn = ({ id, text }: { id: string; text: string }) => (
+    <button
+      type="button"
+      className={`setup-copy-btn ${copiedKey === id ? 'is-copied' : ''}`}
+      onClick={() => copyText(id, text)}
+      aria-label="Copy command"
+    >
+      <Icon name={copiedKey === id ? 'check' : 'content_copy'} size={13} />
+      <span>{copiedKey === id ? 'Copied' : 'Copy'}</span>
+    </button>
+  );
+
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="OS Terminal & Python Setup Guide">
-      <div className="clay-panel modal-card setup-modal">
-        <div className="modal-head">
-          <div className="modal-title-row">
-            <Icon name="terminal" size={18} />
-            <h3>OS Terminal &amp; Python Setup Guide</h3>
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="OS Terminal and Python Setup Guide"
+      onClick={onClose}
+    >
+      <div className="clay-panel modal-card setup-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header setup-header">
+          <div className="setup-title-group">
+            <span className="setup-icon-badge" aria-hidden="true">
+              <Icon name="terminal" size={18} />
+            </span>
+            <div>
+              <h2>OS Terminal &amp; Python Setup</h2>
+              <p className="setup-header-sub">
+                Browser Mode works immediately · Optional local setup unlocks real shells &amp; compilers
+              </p>
+            </div>
           </div>
-          <button type="button" className="clay-icon-btn xs" onClick={onClose} aria-label="Close">
+          <button type="button" className="clay-icon-btn xs" onClick={onClose} aria-label="Close setup guide">
             <Icon name="close" size={15} />
           </button>
         </div>
 
-        <div className="setup-banner">
-          <Icon name="info" size={16} />
-          <div>
-            <strong>Why can&apos;t the website install Python automatically?</strong>
-            <p>
-              Modern browsers strictly block websites from installing software or opening your PC&apos;s real
-              terminal for security. In <b>Browser Mode</b>, you can already run code, pass input, and use
-              the interactive terminal with <b>zero setup</b> — and JavaScript runs natively inside a sandboxed
-              Web Worker.
+        <div className="modal-body setup-body">
+          <div className="setup-info-card">
+            <Icon name="shield" size={16} />
+            <div>
+              <strong>Why doesn&apos;t the website install Python automatically?</strong>
+              <p>
+                Every modern browser blocks websites from silently installing software or opening your
+                PC&apos;s real terminal for security. Use <b>Browser Mode</b> with zero setup, or follow
+                the steps below once on your laptop to connect the full local shell.
+              </p>
+            </div>
+          </div>
+
+          <div className="setup-os-switcher" role="tablist" aria-label="Select operating system">
+            {(['windows', 'macos', 'linux'] as OsTab[]).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={osTab === tab}
+                className={`setup-os-tab ${osTab === tab ? 'active' : ''}`}
+                onClick={() => setOsTab(tab)}
+              >
+                {OS_CONFIG[tab].label}
+              </button>
+            ))}
+          </div>
+
+          {/* Step 1: Install */}
+          <div className="setup-step-card">
+            <div className="setup-step-head">
+              <span className="setup-step-num">1</span>
+              <div className="setup-step-heading">
+                <strong>Install Python</strong>
+                <span>{info.installTitle}</span>
+              </div>
+            </div>
+            <div className="setup-cmd-row">
+              <code>{info.installCmd}</code>
+              <CopyBtn id="install" text={info.installCmd} />
+            </div>
+            <p className="setup-hint">{info.installHint}</p>
+
+            {/* Visual checkbox preview specifically for Windows beginners */}
+            {osTab === 'windows' && (
+              <div className="setup-installer-mock" aria-label="Windows Python installer checkbox guide">
+                <div className="setup-mock-title">
+                  <Icon name="check_circle" size={14} />
+                  <span>If using the Python.org installer, check this box at the bottom of the first screen:</span>
+                </div>
+                <div className="setup-mock-row muted">
+                  <span className="setup-fake-box" />
+                  <span>Use admin privileges when installing py.exe</span>
+                </div>
+                <div className="setup-mock-row highlight">
+                  <span className="setup-fake-box checked">
+                    <Icon name="check" size={11} />
+                  </span>
+                  <strong>Add python.exe to PATH</strong>
+                  <span className="setup-must-check">CHECK THIS</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Step 2: Manual Add Python to PATH (Windows detailed guide!) */}
+          {osTab === 'windows' ? (
+            <div className="setup-step-card">
+              <button
+                type="button"
+                className="setup-accordion-btn"
+                aria-expanded={showManualPath}
+                onClick={() => setShowManualPath((v) => !v)}
+              >
+                <span className="setup-step-head">
+                  <span className="setup-step-num">2</span>
+                  <span className="setup-step-heading">
+                    <strong>How to Add Python to PATH Manually</strong>
+                    <span>Only needed if you forgot to check the box or see &ldquo;python is not recognized&rdquo;</span>
+                  </span>
+                </span>
+                <Icon name={showManualPath ? 'expand_less' : 'expand_more'} size={18} />
+              </button>
+
+              {showManualPath && (
+                <div className="setup-path-guide">
+                  <ol className="setup-numbered-list">
+                    <li>
+                      <b>Find your Python folder:</b> open PowerShell and run the command below to see the exact
+                      folder path (or use the standard paths in step 5):
+                      <div className="setup-cmd-row compact">
+                        <code>py -0p</code>
+                        <CopyBtn id="findpy" text="py -0p" />
+                      </div>
+                    </li>
+                    <li>
+                      Press the <kbd>Win</kbd> key, type <b>Environment Variables</b>, and click{' '}
+                      <b>Edit the system environment variables</b>.
+                    </li>
+                    <li>
+                      In the window that opens, click the <b>Environment Variables…</b> button (bottom-right).
+                    </li>
+                    <li>
+                      Under <b>User variables</b> (top box), click the row named <b>Path</b>, then click{' '}
+                      <b>Edit…</b>.
+                    </li>
+                    <li>
+                      Click <b>New</b> and add <b>both</b> of these folders{' '}
+                      <span className="setup-muted">(Windows expands <code>%LOCALAPPDATA%</code> automatically — or match the exact folder from step 1 + its <code>\Scripts\</code> subfolder)</span>:
+                      <div className="setup-cmd-row compact">
+                        <code>%LOCALAPPDATA%\Programs\Python\Python312\</code>
+                        <CopyBtn id="path1" text="%LOCALAPPDATA%\Programs\Python\Python312\" />
+                      </div>
+                      <div className="setup-cmd-row compact">
+                        <code>%LOCALAPPDATA%\Programs\Python\Python312\Scripts\</code>
+                        <CopyBtn id="path2" text="%LOCALAPPDATA%\Programs\Python\Python312\Scripts\" />
+                      </div>
+                    </li>
+                    <li>
+                      Click <b>OK</b> on all three windows to save.
+                    </li>
+                    <li>
+                      <b>Close and reopen</b> PowerShell, CMD, or VS Code — already-open terminals do not see
+                      updated PATH changes.
+                    </li>
+                  </ol>
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {/* Step 2 / 3: Verify PATH */}
+          <div className="setup-step-card">
+            <div className="setup-step-head">
+              <span className="setup-step-num">{osTab === 'windows' ? '3' : '2'}</span>
+              <div className="setup-step-heading">
+                <strong>Verify Python is on PATH</strong>
+                <span>Run this in a fresh terminal window</span>
+              </div>
+            </div>
+            <div className="setup-cmd-row">
+              <code>{info.verifyCmd}</code>
+              <CopyBtn id="verify" text={info.verifyCmd} />
+            </div>
+            <div className="setup-expected">
+              <span>Expected output:</span>
+              <code>{info.verifyExpected}</code>
+            </div>
+            <p className="setup-hint">{info.pathTip}</p>
+          </div>
+
+          {/* Step 3 / 4: Run CFlow Studio Locally */}
+          <div className="setup-step-card">
+            <div className="setup-step-head">
+              <span className="setup-step-num">{osTab === 'windows' ? '4' : '3'}</span>
+              <div className="setup-step-heading">
+                <strong>Start CFlow Studio Locally</strong>
+                <span>Starts both the UI and your local OS bridge</span>
+              </div>
+            </div>
+            <div className="setup-cmd-row">
+              <code>npm install &amp;&amp; npm start</code>
+              <CopyBtn id="run" text="npm install && npm start" />
+            </div>
+            <p className="setup-hint">
+              Open <code>http://localhost:5173</code> in your browser — the terminal badge will switch
+              from <b>Browser Mode</b> to <b>OS Terminal</b>. {info.compilersNote}
             </p>
           </div>
         </div>
 
-        <p className="setup-sub">
-          To unlock a real local shell (PowerShell / Bash), native <code>gcc</code>, <code>g++</code>,{' '}
-          <code>gdb</code>, <code>python3</code>, and <code>java</code> for huge programs:
-        </p>
-
-        <div className="setup-os-tabs" role="tablist">
-          {(['windows', 'macos', 'linux'] as OsTab[]).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              role="tab"
-              aria-selected={osTab === tab}
-              className={`clay-btn xs ${osTab === tab ? 'primary' : ''}`}
-              onClick={() => setOsTab(tab)}
-            >
-              {tab === 'windows' ? 'Windows' : tab === 'macos' ? 'macOS' : 'Linux'}
-            </button>
-          ))}
-        </div>
-
-        <div className="setup-step">
-          <div className="setup-step-label">1. Install Python (and compilers) — {info.title}</div>
-          <div className="setup-cmd-box">
-            <code>{info.cmd}</code>
-            <button type="button" className="clay-btn xs" onClick={() => copyText('install', info.cmd)}>
-              {copied === 'install' ? 'Copied' : 'Copy'}
-            </button>
-          </div>
-          <div className="setup-note">{info.note}</div>
-        </div>
-
-        <div className="setup-step">
-          <div className="setup-step-label">2. Run CFlow Studio locally (starts bridge + UI)</div>
-          <div className="setup-cmd-box">
-            <code>{info.runCmd}</code>
-            <button type="button" className="clay-btn xs" onClick={() => copyText('run', info.runCmd)}>
-              {copied === 'run' ? 'Copied' : 'Copy'}
-            </button>
-          </div>
-          <div className="setup-note">
-            Then open <code>http://localhost:5173</code> in your browser — the terminal automatically
-            switches from <b>Browser Mode</b> to <b>OS Terminal</b>.
-          </div>
-        </div>
-
-        <div className="setup-actions">
+        <div className="setup-footer">
           <a
             href="https://www.python.org/downloads/"
             target="_blank"
