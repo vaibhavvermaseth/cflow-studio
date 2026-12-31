@@ -695,6 +695,7 @@ export const App: React.FC = () => {
     if (pid === 'code') {
       return (
         <CodePane
+          theme={theme}
           language={language}
           code={code}
           tabs={openEditorTabs}

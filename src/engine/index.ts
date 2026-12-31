@@ -26,16 +26,12 @@ export interface RealtimePreview {
 /**
  * Fast synchronous AST + CFG builder used while typing so the flowchart
  * builds in realtime without executing the program or touching the terminal.
+ * NOTE: Never emits fake C-parser errors on valid Python/C++/Java/JS or advanced C
+ * (structs, dicts, try/except, function pointers) — real compilers report true errors on Run!
  */
 export function buildRealtimePreview(code: string, language: LanguageId = 'c'): RealtimePreview {
   const adaptedCode = adaptToC(language, code);
   const parsed = parseC(adaptedCode);
-  const diagnostics: Diagnostic[] = parsed.errors.slice(0, 5).map((e) => ({
-    line: e.line,
-    severity: 'error',
-    message: e.message,
-    source: 'parser',
-  }));
   const rawCfg = parsed.program
     ? buildAllCFGs(parsed.program, language)
     : { flowgraphs: {}, lineToNode: {} };
@@ -53,6 +49,20 @@ export function buildRealtimePreview(code: string, language: LanguageId = 'c'): 
       width: 300,
       height: 180,
     };
+  // Only show live C-parser diagnostics for plain C when NOT using typedef struct / function pointers;
+  // for Python, C++, Java, and JS, Monaco + real compilers provide accurate diagnostics without false alarms!
+  const looksAdvancedC =
+    language === 'c' &&
+    (/\btypedef\s+struct\b/.test(code) || /\(\s*\*\s*[A-Za-z_]\w*\s*\)\s*\(/.test(code));
+  const diagnostics: Diagnostic[] =
+    language === 'c' && !looksAdvancedC
+      ? parsed.errors.slice(0, 5).map((e) => ({
+          line: e.line,
+          severity: 'error',
+          message: e.message,
+          source: 'parser',
+        }))
+      : [];
   return { flowgraphs: cfg.flowgraphs, mainFlowgraph, diagnostics };
 }
 
@@ -68,12 +78,18 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
   const adaptedCode = adaptToC(language, code);
 
   const parsed = parseC(adaptedCode);
-  const diagnostics: Diagnostic[] = parsed.errors.map((e) => ({
-    line: e.line,
-    severity: 'error',
-    message: e.message,
-    source: 'parser',
-  }));
+  const looksAdvancedC =
+    language === 'c' &&
+    (/\btypedef\s+struct\b/.test(code) || /\(\s*\*\s*[A-Za-z_]\w*\s*\)\s*\(/.test(code));
+  const diagnostics: Diagnostic[] =
+    language === 'c' && !looksAdvancedC
+      ? parsed.errors.map((e) => ({
+          line: e.line,
+          severity: 'error',
+          message: e.message,
+          source: 'parser',
+        }))
+      : [];
 
   const rawCfg = parsed.program
     ? buildAllCFGs(parsed.program, language)
@@ -225,9 +241,6 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
 
   // Give beginners a clear, friendly hint instead of confusing cascading errors
   // when running advanced systems C (typedef structs, function pointers, vtables) offline.
-  const looksAdvancedC =
-    language === 'c' &&
-    (/\btypedef\s+struct\b/.test(code) || /\(\s*\*\s*[A-Za-z_]\w*\s*\)\s*\(/.test(code));
   if (looksAdvancedC && parsed.errors.length > 0) {
     diagnostics.unshift({
       line: parsed.errors[0]?.line ?? 1,

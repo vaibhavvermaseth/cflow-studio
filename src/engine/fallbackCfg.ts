@@ -32,24 +32,31 @@ function extractFunctions(code: string, language: LanguageId): ParsedFuncBlock[]
   if (language === 'python') {
     const defRx = /^def\s+([A-Za-z_]\w*)\s*\(/;
     let cur: ParsedFuncBlock | null = null;
+    const mainLines: { lineNo: number; text: string }[] = [];
     for (let i = 0; i < rawLines.length; i++) {
-      const t = rawLines[i].trim();
-      const dm = t.match(defRx);
+      const raw = rawLines[i];
+      const t = raw.trim();
+      if (!t || t.startsWith('#')) continue;
+      const indent = (raw.match(/^\s*/)?.[0] ?? '').replace(/\t/g, '    ').length;
+      const dm = indent === 0 ? t.match(defRx) : null;
       if (dm) {
         if (cur) blocks.push(cur);
         cur = { name: dm[1], startLine: i + 1, endLine: i + 1, lines: [] };
-      } else if (cur && t && !t.startsWith('#')) {
+      } else if (cur && indent > 0) {
         cur.lines.push({ lineNo: i + 1, text: t });
         cur.endLine = i + 1;
+      } else {
+        if (cur) { blocks.push(cur); cur = null; }
+        mainLines.push({ lineNo: i + 1, text: t });
       }
     }
     if (cur) blocks.push(cur);
-    if (blocks.length === 0) {
+    if (mainLines.length > 0 || blocks.length === 0) {
       blocks.push({
         name: 'main',
-        startLine: 1,
-        endLine: rawLines.length,
-        lines: rawLines.map((l, i) => ({ lineNo: i + 1, text: l.trim() })).filter((x) => x.text && !x.text.startsWith('#')),
+        startLine: mainLines[0]?.lineNo ?? 1,
+        endLine: mainLines[mainLines.length - 1]?.lineNo ?? rawLines.length,
+        lines: mainLines,
       });
     }
     return blocks;

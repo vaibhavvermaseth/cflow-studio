@@ -2128,6 +2128,16 @@ html[data-theme='dark'] .tok-num { color: #fb923c; }
   padding: 6px 4px 0;
 }
 
+/* Real VS Code Monaco Editor execution line highlight */
+.monaco-host { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.monaco-exec-line { background: rgba(0, 113, 227, 0.16) !important; }
+.monaco-exec-glyph {
+  background: var(--accent);
+  width: 4px !important;
+  margin-left: 6px;
+  border-radius: 2px;
+}
+
 /* Free AI Provider Presets & Explain Step Button */
 .ai-preset-grid {
   display: grid;
