@@ -1900,7 +1900,7 @@ html[data-theme='dark'] .tok-num { color: #fb923c; }
   flex-shrink: 0;
 }
 .setup-footer a { text-decoration: none; }
-.setup-actions-right { display: flex; gap: 8px; flex-wrap: wrap; }
+.setup-actions-left, .setup-actions-right { display: flex; gap: 8px; flex-wrap: wrap; }
 
 @media (max-width: 540px) {
   .setup-modal { border-radius: 14px; }

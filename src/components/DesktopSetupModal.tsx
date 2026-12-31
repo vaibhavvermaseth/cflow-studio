@@ -23,36 +23,36 @@ const OS_CONFIG: Record<
 > = {
   windows: {
     label: 'Windows',
-    installTitle: 'Install via PowerShell (auto-adds to PATH)',
-    installCmd: 'winget install -e --id Python.Python.3.12',
+    installTitle: 'Install Python + Node.js LTS via PowerShell (auto-adds both to PATH)',
+    installCmd: 'winget install -e --id Python.Python.3.12 && winget install -e --id OpenJS.NodeJS.LTS',
     installHint:
-      'Or download the installer from python.org below and make sure you check "Add python.exe to PATH" before clicking Install Now.',
-    verifyCmd: 'python --version',
-    verifyExpected: 'Python 3.12.x',
-    pathTip: 'Always close and reopen PowerShell / CMD after installing or editing PATH.',
+      'Note: `npm` comes with Node.js (not Python). Or download both installers below — in the Python installer, check "Add python.exe to PATH".',
+    verifyCmd: 'python --version && node -v && npm -v',
+    verifyExpected: 'Python 3.12.x   v22.x.x   10.x.x',
+    pathTip: 'Always close and reopen PowerShell / CMD after installing or editing PATH. If PowerShell blocks `npm`, run `npm.cmd start`.',
     compilersNote:
       'Optional for native C/C++/GDB on Windows: install WSL Ubuntu (`wsl --install`) or MinGW-w64.',
   },
   macos: {
     label: 'macOS',
-    installTitle: 'Install via Homebrew (Terminal)',
+    installTitle: 'Install Python, Node.js & GCC via Homebrew',
     installCmd: 'brew install python node gcc',
     installHint:
       'If `brew` is not found on Apple Silicon Macs, add it to PATH with: echo \'eval "$(/opt/homebrew/bin/brew shellenv)"\' >> ~/.zprofile',
-    verifyCmd: 'python3 --version && which python3',
-    verifyExpected: 'Python 3.x.x  /opt/homebrew/bin/python3',
+    verifyCmd: 'python3 --version && node -v && npm -v',
+    verifyExpected: 'Python 3.x.x   v22.x.x   10.x.x',
     pathTip: 'Close and reopen Terminal after installing so your shell reloads PATH.',
     compilersNote: 'You can also install Apple compilers with: xcode-select --install',
   },
   linux: {
     label: 'Linux',
-    installTitle: 'Install via APT (Ubuntu / Debian)',
+    installTitle: 'Install Python, Node.js & compilers via APT (Ubuntu / Debian)',
     installCmd: 'sudo apt update && sudo apt install -y python3 gcc g++ gdb nodejs npm',
     installHint:
       'Fedora / RHEL: sudo dnf install python3 gcc g++ gdb nodejs npm   ·   Arch: sudo pacman -S python gcc gdb nodejs npm',
-    verifyCmd: 'python3 --version && which python3',
-    verifyExpected: 'Python 3.x.x  /usr/bin/python3',
-    pathTip: 'System packages on Linux automatically register python3 in /usr/bin (already on PATH).',
+    verifyCmd: 'python3 --version && node -v && npm -v',
+    verifyExpected: 'Python 3.x.x   v22.x.x   10.x.x',
+    pathTip: 'System packages on Linux automatically register python3, node, and npm on PATH.',
     compilersNote: 'Includes native GCC, G++, GDB, Python, and Node.js for the full OS terminal.',
   },
 };
@@ -155,7 +155,7 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
             <div className="setup-step-head">
               <span className="setup-step-num">1</span>
               <div className="setup-step-heading">
-                <strong>Install Python</strong>
+                <strong>Install Python &amp; Node.js (for npm)</strong>
                 <span>{info.installTitle}</span>
               </div>
             </div>
@@ -247,6 +247,15 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
                       <b>Close and reopen</b> PowerShell, CMD, or VS Code — already-open terminals do not see
                       updated PATH changes.
                     </li>
+                    <li>
+                      <b>If <code>npm</code> says &ldquo;not recognized&rdquo;:</b> <code>npm</code> comes with{' '}
+                      <b>Node.js</b>, not Python. Install Node.js LTS above — if already installed, also add this
+                      folder to <b>Path</b>:
+                      <div className="setup-cmd-row compact">
+                        <code>C:\Program Files\nodejs\</code>
+                        <CopyBtn id="nodepath" text="C:\Program Files\nodejs\" />
+                      </div>
+                    </li>
                   </ol>
                 </div>
               )}
@@ -258,7 +267,7 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
             <div className="setup-step-head">
               <span className="setup-step-num">{osTab === 'windows' ? '3' : '2'}</span>
               <div className="setup-step-heading">
-                <strong>Verify Python is on PATH</strong>
+                <strong>Verify Python, Node.js &amp; npm are on PATH</strong>
                 <span>Run this in a fresh terminal window</span>
               </div>
             </div>
@@ -283,26 +292,42 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
               </div>
             </div>
             <div className="setup-cmd-row">
+              <code>git clone https://github.com/vaibhavvermaseth/cflow-studio.git &amp;&amp; cd cflow-studio</code>
+              <CopyBtn id="clone" text="git clone https://github.com/vaibhavvermaseth/cflow-studio.git && cd cflow-studio" />
+            </div>
+            <div className="setup-cmd-row">
               <code>npm install &amp;&amp; npm start</code>
               <CopyBtn id="run" text="npm install && npm start" />
             </div>
             <p className="setup-hint">
-              Open <code>http://localhost:5173</code> in your browser — the terminal badge will switch
-              from <b>Browser Mode</b> to <b>OS Terminal</b>. {info.compilersNote}
+              Run <code>npm install &amp;&amp; npm start</code> inside the <code>cflow-studio</code> folder
+              (where <code>package.json</code> lives), then open <code>http://localhost:5173</code> — the
+              terminal badge will switch from <b>Browser Mode</b> to <b>OS Terminal</b>. {info.compilersNote}
             </p>
           </div>
         </div>
 
         <div className="setup-footer">
-          <a
-            href="https://www.python.org/downloads/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="clay-btn sm"
-          >
-            <Icon name="open_in_new" size={14} />
-            <span>Download Python.org</span>
-          </a>
+          <div className="setup-actions-left">
+            <a
+              href="https://www.python.org/downloads/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="clay-btn sm"
+            >
+              <Icon name="open_in_new" size={14} />
+              <span>Python.org</span>
+            </a>
+            <a
+              href="https://nodejs.org/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="clay-btn sm"
+            >
+              <Icon name="open_in_new" size={14} />
+              <span>Node.js (npm)</span>
+            </a>
+          </div>
           <div className="setup-actions-right">
             <button
               type="button"

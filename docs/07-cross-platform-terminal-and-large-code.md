@@ -27,7 +27,7 @@ CFlow Studio now uses a **smart two-mode terminal** inside `xterm.js`:
 ### Setup Guide Modal (Why We Don't Auto-Install Python)
 Instead of trying to bypass browser security, clicking **`Setup OS`** (or typing `setup` inside Browser Mode) opens the **OS Terminal & Python Setup Guide**:
 - Plainly explains why browsers forbid websites from silently installing PC software.
-- Gives copyable one-line install commands for **Windows** (`winget install -e --id Python.Python.3.12`), **macOS** (`brew install python node gcc`), and **Linux** (`sudo apt update && sudo apt install -y python3 gcc g++ gdb nodejs npm`).
+- Gives copyable one-line install commands for **Windows** (`winget install -e --id Python.Python.3.12 && winget install -e --id OpenJS.NodeJS.LTS`), **macOS** (`brew install python node gcc`), and **Linux** (`sudo apt update && sudo apt install -y python3 gcc g++ gdb nodejs npm`), explicitly noting that **`npm` comes with Node.js (not Python)**.
 - Includes a visual mock checkbox guide highlighting **`[✓] Add python.exe to PATH`** on the Windows Python.org installer.
 - Includes a full expandable **How to Add Python to PATH Manually** walkthrough for Windows beginners:
   1. Run `py -0p` in PowerShell to locate your Python install folder.
@@ -36,8 +36,9 @@ Instead of trying to bypass browser security, clicking **`Setup OS`** (or typing
   4. Under **User variables**, select **Path** → **Edit…** → **New**.
   5. Add **both** `%LOCALAPPDATA%\Programs\Python\Python312\` and `%LOCALAPPDATA%\Programs\Python\Python312\Scripts\` (or match the exact folder from `py -0p`).
   6. Click **OK** on all three dialogs, then **close and reopen** your terminal so the updated `PATH` loads.
-  7. Verify with `python --version` (expected: `Python 3.12.x`).
-- Includes a direct link to **https://www.python.org/downloads/** and a **Retry OS Terminal** button.
+  7. If `npm` says *"not recognized"*, install **Node.js LTS** (or add `C:\Program Files\nodejs\` to `Path`; on PowerShell execution-policy blocks, run `npm.cmd start`).
+  8. Verify with `python --version && node -v && npm -v` (expected: `Python 3.12.x   v22.x.x   10.x.x`).
+- Includes `git clone` + `cd cflow-studio` before `npm install && npm start`, direct links to **https://www.python.org/downloads/** and **https://nodejs.org/**, and a **Retry OS Terminal** button.
 
 ---
 
