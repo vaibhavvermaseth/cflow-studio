@@ -173,6 +173,8 @@ export interface TraceResult {
   diagnostics: Diagnostic[];
   complexity: ComplexityReport;
   truncated?: boolean;
+  missingInputs?: number;
+  promptStdout?: string;
   durationMs: number;
   error?: string;
 }

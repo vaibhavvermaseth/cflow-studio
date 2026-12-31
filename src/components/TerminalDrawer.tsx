@@ -16,6 +16,7 @@ import { Icon } from './Icon';
 export interface TerminalHandle {
   sendCommand: (command: string) => void;
   writeOutput: (text: string) => void;
+  requestInput: (count: number, promptText?: string) => void;
   reconnect: () => void;
 }
 
@@ -110,7 +111,14 @@ interface SingleXtermProps {
   onSetStdin?: (next: string) => void;
   onChangeLanguage?: (lang: LanguageId) => void;
   onOpenSetup?: () => void;
-  registerHandlers: (id: number, handlers: { send: (cmd: string) => void; write: (text: string) => void }) => void;
+  registerHandlers: (
+    id: number,
+    handlers: {
+      send: (cmd: string) => void;
+      write: (text: string) => void;
+      requestInput: (count: number, promptText?: string) => void;
+    }
+  ) => void;
 }
 
 const SingleXterm: React.FC<SingleXtermProps> = ({
@@ -155,6 +163,7 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
 
     let mode: TermMode = 'connecting';
     let osOpened = false;
+    let awaitingInput = false;
     let inputBuf = '';
     const history: string[] = [];
     let histIdx = -1;
@@ -350,6 +359,20 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
       if (data === '\r' || data === '\n') {
         const line = inputBuf;
         inputBuf = '';
+        if (awaitingInput) {
+          awaitingInput = false;
+          const val = line.trim();
+          const { onSetStdin: stdinCb, onRunCommand: runCb } = propsRef.current;
+          term.writeln('');
+          stdinCb?.(val);
+          if (val) {
+            runCb?.(val);
+          } else {
+            term.writeln('\x1b[90m[Empty input — using 0]\x1b[0m');
+            runCb?.('0');
+          }
+          return;
+        }
         execBrowserCommand(line);
       } else if (data === '\x7f' || data === '\b') {
         if (inputBuf.length > 0) {
@@ -358,11 +381,12 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
         }
       } else if (data === '\x03') {
         inputBuf = '';
+        awaitingInput = false;
         term.write('^C');
         prompt();
       } else if (data === '\x0c') {
         term.clear();
-        term.write('\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ' + inputBuf);
+        term.write(awaitingInput ? '\x1b[33minput\x1b[0m\x1b[90m>\x1b[0m ' + inputBuf : '\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ' + inputBuf);
       } else if (data === '\x1b[A') {
         // Arrow Up
         if (history.length > 0 && histIdx > 0) {
@@ -404,9 +428,25 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
       },
       write: (text: string) => {
         term.write(text);
-        if (mode === 'browser' && text.endsWith('\n')) {
+        if (mode === 'browser' && text.endsWith('\n') && !awaitingInput) {
           term.write('\x1b[36mcflow\x1b[0m\x1b[90m>\x1b[0m ');
         }
+      },
+      requestInput: (count: number, promptText?: string) => {
+        if (mode !== 'browser') return;
+        awaitingInput = true;
+        inputBuf = '';
+        if (promptText) {
+          term.write(`\r\n\x1b[32m${promptText.replace(/\r?\n/g, '\r\n')}\x1b[0m`);
+          if (!promptText.endsWith('\n')) term.write('\r\n');
+        } else {
+          term.write('\r\n');
+        }
+        term.writeln(
+          `\x1b[33m[scanf waiting for ${count} value${count === 1 ? '' : 's'} — type value(s) separated by spaces & press Enter]\x1b[0m`
+        );
+        term.write('\x1b[33minput\x1b[0m\x1b[90m>\x1b[0m ');
+        term.focus();
       },
     });
 
@@ -468,9 +508,25 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
     const [nextId, setNextId] = useState(2);
     const [modes, setModes] = useState<Record<number, TermMode>>({});
     const [attemptKey, setAttemptKey] = useState(0);
-    const handlersRef = useRef<Map<number, { send: (cmd: string) => void; write: (text: string) => void }>>(new Map());
+    const handlersRef = useRef<
+      Map<
+        number,
+        {
+          send: (cmd: string) => void;
+          write: (text: string) => void;
+          requestInput: (count: number, promptText?: string) => void;
+        }
+      >
+    >(new Map());
 
-    const registerHandlers = (id: number, handlers: { send: (cmd: string) => void; write: (text: string) => void }) => {
+    const registerHandlers = (
+      id: number,
+      handlers: {
+        send: (cmd: string) => void;
+        write: (text: string) => void;
+        requestInput: (count: number, promptText?: string) => void;
+      }
+    ) => {
       handlersRef.current.set(id, handlers);
     };
 
@@ -486,6 +542,10 @@ export const TerminalDrawer = React.forwardRef<TerminalHandle, TerminalPaneProps
       writeOutput: (text: string) => {
         const h = handlersRef.current.get(activeId) ?? handlersRef.current.values().next().value;
         h?.write(text);
+      },
+      requestInput: (count: number, promptText?: string) => {
+        const h = handlersRef.current.get(activeId) ?? handlersRef.current.values().next().value;
+        h?.requestInput(count, promptText);
       },
       reconnect: () => {
         setAttemptKey((k) => k + 1);

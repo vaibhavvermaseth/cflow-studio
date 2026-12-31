@@ -96,6 +96,8 @@ export interface InterpretResult {
   peakBytes: number;
   peakCallDepth: number;
   truncated: boolean;
+  missingInputs?: number;
+  promptStdout?: string;
   error?: string;
   errorLine?: number;
 }
@@ -215,6 +217,8 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
   let nextAddr = 0x7ff0;
   let heapAddrBase = 0x500000;
   let stdout = '';
+  let missingInputs = 0;
+  let promptStdout = '';
   let peakBytes = 0;
   let peakCallDepth = 0;
   let truncated = false;
@@ -784,11 +788,22 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
         if (callee === 'scanf') {
           const fmt = expr.args[0] ? evalExpr(expr.args[0]).str ?? '' : '';
           let count = 0;
+          const isFloatFmt = fmt.includes('%f') || fmt.includes('%lf');
           for (let k = 1; k < expr.args.length; k++) {
             const target = expr.args[k];
-            const rawTok = stdinTokens[stdinPos++] ?? '0';
-            const parsed = fmt.includes('%f') || fmt.includes('%lf') ? parseFloat(rawTok) : parseInt(rawTok, 10);
-            const val: CVal = { kind: 'num', num: Number.isNaN(parsed) ? 0 : parsed, isFloat: fmt.includes('%f') || fmt.includes('%lf') };
+            const hasToken = stdinPos < stdinTokens.length;
+            if (!hasToken) {
+              if (missingInputs === 0) promptStdout = stdout;
+              missingInputs++;
+            }
+            const rawTok = hasToken ? stdinTokens[stdinPos++] : '0';
+            let val: CVal;
+            if (fmt.includes('%c')) {
+              val = { kind: 'num', num: rawTok.length > 0 ? rawTok.charCodeAt(0) : 0, isFloat: false };
+            } else {
+              const parsed = isFloatFmt ? parseFloat(rawTok) : parseInt(rawTok, 10);
+              val = { kind: 'num', num: Number.isNaN(parsed) ? 0 : parsed, isFloat: isFloatFmt };
+            }
             if (target.kind === 'Unary' && target.op === '&') {
               makeLValueAssign(target.arg, val);
             } else {
@@ -1325,6 +1340,8 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
       peakBytes,
       peakCallDepth,
       truncated,
+      missingInputs,
+      promptStdout: missingInputs > 0 ? promptStdout : undefined,
     };
   } catch (err) {
     if (err instanceof ExitSignal) {

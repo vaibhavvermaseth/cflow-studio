@@ -215,6 +215,10 @@ export const App: React.FC = () => {
 
         if (showInTerminal) {
           const printToTerm = () => {
+            if (res.backend === 'builtin' && res.missingInputs && res.missingInputs > 0) {
+              termHandleRef.current?.requestInput(res.missingInputs, res.promptStdout);
+              return;
+            }
             const lines: string[] = [
               `\r\n\x1b[36m[${res.backendLabel} · ${res.durationMs}ms]\x1b[0m\r\n`,
             ];

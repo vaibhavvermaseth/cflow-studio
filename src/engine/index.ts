@@ -217,6 +217,8 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
     diagnostics,
     complexity,
     truncated: localRun.truncated,
+    missingInputs: localRun.missingInputs,
+    promptStdout: localRun.promptStdout,
     durationMs: Math.round(performance.now() - startMs),
     error: localRun.ok ? undefined : localRun.error,
   };
