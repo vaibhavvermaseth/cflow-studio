@@ -67,11 +67,15 @@ interface HeapBlock {
   bytes: number;
   elemBytes: number;
   values: number[];
+  fields?: Map<string, CVal>;
   freed: boolean;
 }
 
 class ReturnSignal {
   constructor(public value: CVal) {}
+}
+class ExitSignal {
+  constructor(public code: number) {}
 }
 class BreakSignal {}
 class ContinueSignal {}
@@ -257,6 +261,21 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
       } else {
         const hb = heaps.get(cell.alias.heapId);
         if (hb) {
+          if (hb.fields) {
+            const parts: string[] = [];
+            for (const [k, v] of hb.fields.entries()) {
+              parts.push(`${k}: ${v.kind === 'ptr' ? fmtAddr(v.ptrAddr ?? v.num) : fmtNum(v.num, v.isFloat)}`);
+            }
+            return {
+              name: cell.name,
+              type: cell.type,
+              value: `{ ${parts.join(', ')} }`,
+              bytes: cell.bytes,
+              address: fmtAddr(cell.address),
+              changed: cell.changed,
+              pointerTarget: fmtAddr(cell.value.ptrAddr ?? cell.value.num),
+            };
+          }
           return {
             name: cell.name,
             type: cell.type,
@@ -467,6 +486,31 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
       c.changed = true;
       return `${left.array.name}[${idx}] = ${fmtNum(val.num, val.isFloat)}`;
     }
+    if (left.kind === 'Member') {
+      const obj = evalExpr(left.object);
+      if (obj.ptrHeapId !== undefined) {
+        const hb = heaps.get(obj.ptrHeapId);
+        if (!hb) throw new Error(`Invalid heap pointer access ->${left.property}`);
+        if (!hb.fields) hb.fields = new Map();
+        hb.fields.set(left.property, val);
+        return `${exprToString(left)} = ${val.kind === 'ptr' ? (val.num === 0 ? 'NULL' : fmtAddr(val.ptrAddr ?? val.num)) : fmtNum(val.num, val.isFloat)}`;
+      }
+      if (left.object.kind === 'Identifier') {
+        const found = lookupVar(left.object.name);
+        if (found) {
+          if (found.cell.value.ptrHeapId !== undefined) {
+            const hb = heaps.get(found.cell.value.ptrHeapId);
+            if (hb) {
+              if (!hb.fields) hb.fields = new Map();
+              hb.fields.set(left.property, val);
+              found.cell.changed = true;
+              return `${exprToString(left)} = ${val.kind === 'ptr' ? (val.num === 0 ? 'NULL' : fmtAddr(val.ptrAddr ?? val.num)) : fmtNum(val.num, val.isFloat)}`;
+            }
+          }
+        }
+      }
+      throw new Error(`Cannot assign member '${exprToString(left)}' on NULL pointer`);
+    }
     if (left.kind === 'Unary' && left.op === '*') {
       const ptr = evalExpr(left.arg);
       writePointerTarget(ptr, val);
@@ -539,17 +583,40 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
         return evalReadLValue(expr);
       case 'Index':
         return evalReadLValue(expr);
+      case 'Member': {
+        const obj = evalExpr(expr.object);
+        if (obj.ptrHeapId !== undefined) {
+          const hb = heaps.get(obj.ptrHeapId);
+          if (hb?.fields?.has(expr.property)) return hb.fields.get(expr.property)!;
+          return { kind: 'num', num: 0 };
+        }
+        throw new Error(`Null pointer dereference at '${exprToString(expr)}'`);
+      }
       case 'Cast': {
         const v = evalExpr(expr.expr);
         return coerce(v, expr.targetType.base, expr.targetType.pointerDepth);
       }
       case 'Sizeof': {
         if (expr.targetType) {
+          if (expr.targetType.pointerDepth > 0) return { kind: 'num', num: 8 };
+          if (expr.targetType.base.startsWith('struct ')) {
+            const sName = expr.targetType.base.slice(7);
+            const fields = program.structDefs?.[sName];
+            if (fields && fields.length > 0) {
+              const total = fields.reduce((s, f) => s + typeSizeBytes(f.type.base, f.type.pointerDepth), 0);
+              return { kind: 'num', num: Math.max(8, total) };
+            }
+            return { kind: 'num', num: 24 };
+          }
           return { kind: 'num', num: typeSizeBytes(expr.targetType.base, expr.targetType.pointerDepth) };
         }
         if (expr.expr?.kind === 'Identifier') {
           const found = lookupVar(expr.expr.name);
           if (found) return { kind: 'num', num: found.cell.bytes };
+        }
+        if (expr.expr?.kind === 'Index' && expr.expr.array.kind === 'Identifier') {
+          const found = lookupVar(expr.expr.array.name);
+          if (found) return { kind: 'num', num: typeSizeBytes(found.cell.baseType, found.cell.pointerDepth) };
         }
         return { kind: 'num', num: 4 };
       }
@@ -743,7 +810,7 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
               : Math.max(4, Math.trunc(evalExpr(expr.args[0]).num) * Math.trunc(evalExpr(expr.args[1]).num));
           const id = nextHeapId++;
           const count = Math.max(1, Math.min(4096, Math.floor(bytes / 4)));
-          heaps.set(id, { id, bytes, elemBytes: 4, values: new Array(count).fill(0), freed: false });
+          heaps.set(id, { id, bytes, elemBytes: 4, values: new Array(count).fill(0), fields: new Map(), freed: false });
           bumpOp(ops, 'memoryOps');
           updatePeaks();
           const addr = heapAddrBase;
@@ -758,6 +825,10 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
           }
           bumpOp(ops, 'memoryOps');
           return { kind: 'num', num: 0 };
+        }
+        if (callee === 'exit') {
+          const code = expr.args[0] ? Math.trunc(evalExpr(expr.args[0]).num) : 0;
+          throw new ExitSignal(code);
         }
         if (callee === 'sqrt') return { kind: 'num', num: Math.sqrt(evalExpr(expr.args[0]).num), isFloat: true };
         if (callee === 'abs' || callee === 'labs' || callee === 'llabs') return { kind: 'num', num: Math.abs(evalExpr(expr.args[0]).num) };
@@ -1256,6 +1327,11 @@ export function interpretC(program: ProgramNode, options: InterpretOptions = {})
       truncated,
     };
   } catch (err) {
+    if (err instanceof ExitSignal) {
+      exitCode = err.code;
+      recordStep('end', frames[frames.length - 1]?.line ?? 1, 'end', `Program exited with code ${exitCode}.`);
+      return { ok: true, steps, stdout, exitCode, ops, peakBytes, peakCallDepth, truncated };
+    }
     const msg = err instanceof Error ? err.message : String(err);
     const activeLine = frames[frames.length - 1]?.line ?? 1;
     recordStep('error', activeLine, 'any', `Runtime note: ${msg}`);

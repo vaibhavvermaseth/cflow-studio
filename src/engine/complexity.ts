@@ -48,6 +48,9 @@ function countSelfCalls(stmt: StmtNode | ExprNode | undefined, fnName: string): 
         walkExpr(e.array);
         walkExpr(e.index);
         break;
+      case 'Member':
+        walkExpr(e.object);
+        break;
       case 'Sizeof':
         walkExpr(e.expr);
         break;

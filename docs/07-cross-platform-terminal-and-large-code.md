@@ -57,6 +57,8 @@ To run locally on Windows without needing Git Bash or WSL:
 We also fixed the main limitations that caused errors on larger programs:
 
 ### Upgraded Offline Engine (`src/engine/`)
+- **First-class `struct` & heap pointers:** Parses `struct Name { ... };` definitions, `struct Name*` return types/parameters/casts, `->` and `.` member reads/writes, and heap-allocated struct field maps (tested end-to-end on a full recursive **Binary Search Tree** printing `Sorted BST Elements: 20 30 40 50 60 70 80` with `0` errors).
+- **Real `sizeof` & `exit()`:** Supports `sizeof(struct Name)`, `sizeof(arr)`, `sizeof(arr[0])` (so `sizeof(values) / sizeof(values[0])` works natively), and `exit(code)` termination.
 - **Global variables & global arrays** (`program.globals`) now initialize before `main()` runs — previously they were parsed and skipped!
 - **Modern C types & literals:** `bool`, `_Bool`, `true`, `false`, `size_t`, `ssize_t`, `int8_t`–`int64_t`, and `uint8_t`–`uint64_t`.
 - **String-initialized char arrays:** `char s[] = "hello";` now converts to character codes + `'\0'` cleanly.

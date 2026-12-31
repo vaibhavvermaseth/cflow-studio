@@ -5,10 +5,16 @@ export interface TypeSpec {
   pointerDepth: number;
 }
 
+export interface StructFieldSpec {
+  type: TypeSpec;
+  name: string;
+}
+
 export interface ProgramNode {
   kind: 'Program';
   functions: FunctionDef[];
   globals: VarDeclStmt[];
+  structDefs?: Record<string, StructFieldSpec[]>;
 }
 
 export interface ParamSpec {
@@ -149,6 +155,7 @@ export type ExprNode =
   | TernaryExpr
   | CallExpr
   | IndexExpr
+  | MemberExpr
   | CastExpr
   | SizeofExpr;
 
@@ -164,6 +171,7 @@ export interface AssignExpr { kind: 'Assign'; op: string; left: ExprNode; right:
 export interface TernaryExpr { kind: 'Ternary'; cond: ExprNode; consequent: ExprNode; alternate: ExprNode; line: number; }
 export interface CallExpr { kind: 'Call'; callee: string; args: ExprNode[]; line: number; }
 export interface IndexExpr { kind: 'Index'; array: ExprNode; index: ExprNode; line: number; }
+export interface MemberExpr { kind: 'Member'; object: ExprNode; property: string; arrow: boolean; line: number; }
 export interface CastExpr { kind: 'Cast'; targetType: TypeSpec; expr: ExprNode; line: number; }
 export interface SizeofExpr { kind: 'Sizeof'; targetType?: TypeSpec; expr?: ExprNode; line: number; }
 
@@ -209,11 +217,16 @@ export function parseC(source: string): ParseResult {
   };
 
   const isTypeStart = (tok: Token): boolean =>
-    tok.type === 'keyword' && TYPE_KEYWORDS.has(tok.value);
+    tok.type === 'keyword' && (TYPE_KEYWORDS.has(tok.value) || tok.value === 'struct');
 
   const parseTypeBase = (): string => {
+    if (peek().value === 'struct') {
+      advance();
+      const sName = peek().type === 'identifier' ? advance().value : 'anon';
+      return `struct ${sName}`;
+    }
     const parts: string[] = [];
-    while (isTypeStart(peek())) {
+    while (isTypeStart(peek()) && peek().value !== 'struct') {
       const v = advance().value;
       if (v === 'const' || v === 'static' || v === 'signed') continue;
       parts.push(v);
@@ -246,6 +259,7 @@ export function parseC(source: string): ParseResult {
   const parseProgram = (): ProgramNode => {
     const functions: FunctionDef[] = [];
     const globals: VarDeclStmt[] = [];
+    const structDefs: Record<string, StructFieldSpec[]> = {};
 
     while (peek().type !== 'eof') {
       if (peek().value === ';') {
@@ -254,8 +268,8 @@ export function parseC(source: string): ParseResult {
       }
 
       const startLine = peek().line;
-      // Gracefully skip typedef / struct forward definitions so complex files keep parsing
-      if (peek().value === 'typedef' || peek().value === 'struct') {
+      // Gracefully skip typedef declarations
+      if (peek().value === 'typedef') {
         advance();
         let depth = 0;
         while (peek().type !== 'eof') {
@@ -264,6 +278,29 @@ export function parseC(source: string): ParseResult {
           else if (v === '}') depth = Math.max(0, depth - 1);
           else if (v === ';' && depth === 0) break;
         }
+        continue;
+      }
+      // Handle `struct Name { ... };` definition while allowing `struct Name* fn(...)` / `struct Name x;`
+      if (peek().value === 'struct' && peek(1).type === 'identifier' && peek(2).value === '{') {
+        advance(); // struct
+        const sName = advance().value;
+        advance(); // {
+        const fields: StructFieldSpec[] = [];
+        while (peek().type !== 'eof' && peek().value !== '}') {
+          if (peek().value === ';') { advance(); continue; }
+          if (!isTypeStart(peek())) { advance(); continue; }
+          const fBase = parseTypeBase();
+          do {
+            const fPtr = parsePointerDepth();
+            const fName = peek().type === 'identifier' ? advance().value : '';
+            if (fName) fields.push({ type: { base: fBase, pointerDepth: fPtr }, name: fName });
+            if (match('[')) { while (peek().type !== 'eof' && peek().value !== ']') advance(); match(']'); }
+          } while (match(','));
+          match(';');
+        }
+        expect('}', `to close struct ${sName}`);
+        match(';');
+        structDefs[sName] = fields;
         continue;
       }
       if (!isTypeStart(peek())) {
@@ -345,7 +382,7 @@ export function parseC(source: string): ParseResult {
       }
     }
 
-    return { kind: 'Program', functions, globals };
+    return { kind: 'Program', functions, globals, structDefs };
   };
 
   const parseDeclaratorAfterName = (name: string, pointerDepth: number): VarDeclarator => {
@@ -683,6 +720,16 @@ export function parseC(source: string): ParseResult {
         const index = parseExpression();
         expect(']', 'after array index');
         expr = { kind: 'Index', array: expr, index, line: expr.line };
+      } else if (peek().value === '->' || peek().value === '.') {
+        const arrow = advance().value === '->';
+        const propTok = peek();
+        if (propTok.type === 'identifier') {
+          advance();
+          expr = { kind: 'Member', object: expr, property: propTok.value, arrow, line: expr.line };
+        } else {
+          errors.push({ line: propTok.line, message: `Expected field name after '${arrow ? '->' : '.'}'` });
+          break;
+        }
       } else if (peek().value === '++' || peek().value === '--') {
         const op = advance().value as '++' | '--';
         expr = { kind: 'Update', op, prefix: false, arg: expr, line: expr.line };
@@ -782,6 +829,7 @@ export function exprToString(node?: ExprNode | VarDeclStmt | null): string {
     case 'Ternary': return `${exprToString(node.cond)} ? ${exprToString(node.consequent)} : ${exprToString(node.alternate)}`;
     case 'Call': return `${node.callee}(${node.args.map((a) => exprToString(a)).join(', ')})`;
     case 'Index': return `${exprToString(node.array)}[${exprToString(node.index)}]`;
+    case 'Member': return `${exprToString(node.object)}${node.arrow ? '->' : '.'}${node.property}`;
     case 'Cast': return `(${node.targetType.base}${'*'.repeat(node.targetType.pointerDepth)})${exprToString(node.expr)}`;
     case 'Sizeof': return node.targetType ? `sizeof(${node.targetType.base})` : `sizeof(${exprToString(node.expr)})`;
   }
