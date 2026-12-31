@@ -1,29 +1,36 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CodePane } from './components/CodePane';
+import { CodePane, EditorTab } from './components/CodePane';
 import { CompareView } from './components/CompareView';
 import { ComplexityPane } from './components/ComplexityPane';
 import { DesktopSetupModal } from './components/DesktopSetupModal';
+import { FileExplorer } from './components/FileExplorer';
 import { FlowchartPane } from './components/FlowchartPane';
 import { Icon } from './components/Icon';
 import { MemoryPane } from './components/MemoryPane';
 import { PlaybackBar } from './components/PlaybackBar';
-import { QuestionBar } from './components/QuestionBar';
 import { SatinRibbonEdge } from './components/SatinRibbonEdge';
 import { SaveFileModal } from './components/SaveFileModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TerminalDrawer, TerminalHandle } from './components/TerminalDrawer';
 import { ThemeToggle } from './components/ThemeToggle';
 import { TUTORIAL_STEPS, TutorialOverlay } from './components/TutorialOverlay';
-import { traceC } from './engine';
+import { buildRealtimePreview, traceC } from './engine';
 import { checkGCCBridge } from './engine/gccClient';
-import { findProblemById, PROBLEM_BANK } from './generator/problemBank';
-import { resolveQuestionToC } from './generator/router';
 import { getLanguageSpec, LANGUAGES } from './languages/registry';
-import { getSampleCode } from './languages/samples';
+import {
+  detectLanguageFromName,
+  extForLanguage,
+  getDescendantIds,
+  loadWorkspace,
+  saveWorkspace,
+  starterCodeForLanguage,
+  uid,
+  VfsNode,
+  WorkspaceState,
+} from './workspace/vfs';
 import {
   AppSettings,
   GCCBridgeStatus,
-  GenerationTier,
   LanguageId,
   TraceResult,
 } from './types';
@@ -105,7 +112,10 @@ const PANEL_META: Record<PanelId, { label: string; icon: string }> = {
 };
 
 export const App: React.FC = () => {
-  const initialProb = PROBLEM_BANK[0];
+  const [workspace, setWorkspace] = useState<WorkspaceState>(() => loadWorkspace());
+  const activeFile =
+    workspace.nodes.find((n) => n.id === workspace.activeTabId && n.kind === 'file') ??
+    workspace.nodes.find((n) => n.kind === 'file');
 
   const [theme, setTheme] = useState<'light' | 'dark'>(loadTheme);
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
@@ -146,16 +156,15 @@ export const App: React.FC = () => {
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [tutorialStep, setTutorialStep] = useState(0);
 
-  const [language, setLanguage] = useState<LanguageId>('c');
-  const [query, setQuery] = useState('write a program to print fibonacci');
-  const [programTitle, setProgramTitle] = useState(initialProb.title);
-  const [code, setCode] = useState(initialProb.code);
-  const [activeTier, setActiveTier] = useState<GenerationTier>('tier1-bank');
-  const [activeTierLabel, setActiveTierLabel] = useState('Tier 1 · Offline');
-  const [activeProblemId, setActiveProblemId] = useState<string | undefined>(initialProb.id);
-  const [teachingSummary, setTeachingSummary] = useState<string | undefined>(initialProb.teachingSummary);
-  const [comparePairId, setComparePairId] = useState<string | undefined>(initialProb.comparePairId);
+  const [language, setLanguage] = useState<LanguageId>(activeFile?.language ?? 'c');
+  const [programTitle, setProgramTitle] = useState(activeFile?.name ?? 'main.c');
+  const [code, setCode] = useState(activeFile?.content ?? starterCodeForLanguage('c'));
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Persist virtual workspace (folders + files + open tabs) locally
+  useEffect(() => {
+    saveWorkspace(workspace);
+  }, [workspace]);
 
   const [trace, setTrace] = useState<TraceResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -249,14 +258,224 @@ export const App: React.FC = () => {
     [language, settings.stdin, settings.preferGCC, settings.bridgeUrl, terminalOpen]
   );
 
-  useEffect(() => { runSimulation(initialProb.code, initialProb.defaultStdin); }, []);
+  // Build initial flowchart immediately and update LIVE on every edit (no Run button needed!)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const preview = buildRealtimePreview(code, language);
+      setTrace((prev) => {
+        if (!prev) {
+          return {
+            ok: preview.diagnostics.length === 0,
+            backend: 'builtin',
+            backendLabel: `${language.toUpperCase()} Live Preview`,
+            code,
+            steps: [],
+            flowgraphs: preview.flowgraphs,
+            mainFlowgraph: preview.mainFlowgraph,
+            stdout: '',
+            exitCode: null,
+            diagnostics: preview.diagnostics,
+            complexity: {
+              timeBigO: '—',
+              timeClass: 'Pending Run',
+              timeFormula: 'Click Run to measure operations',
+              timeSteps: [],
+              spaceBigO: '—',
+              spaceClass: 'Pending Run',
+              spaceFormula: '—',
+              spaceSteps: [],
+              maxLoopDepth: 0,
+              hasRecursion: false,
+              recursionPattern: 'none',
+              hasDynamicOrNArray: false,
+              inputVarName: null,
+              growthSamples: [],
+              referenceCurves: [],
+              summary: 'Flowchart updates live as you type. Press Run to trace & measure Big-O.',
+            },
+            durationMs: 0,
+          };
+        }
+        return {
+          ...prev,
+          code,
+          flowgraphs: preview.flowgraphs,
+          mainFlowgraph: preview.mainFlowgraph,
+          diagnostics: preview.diagnostics,
+        };
+      });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [code, language]);
 
   const handleLanguageChange = async (nextLang: LanguageId) => {
     setLanguage(nextLang);
     setSavedPath('');
-    const sample = getSampleCode(activeProblemId, nextLang);
-    setCode(sample);
-    await runSimulation(sample, settings.stdin, nextLang);
+    const nextCode = code.trim() ? code : starterCodeForLanguage(nextLang);
+    if (!code.trim()) setCode(nextCode);
+    setWorkspace((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) =>
+        n.id === prev.activeTabId ? { ...n, language: nextLang, content: nextCode } : n
+      ),
+    }));
+  };
+
+  // --- VS Code-style File Explorer & Multi-Tab Actions ---
+  const openFileInTab = (fileId: string) => {
+    const file = workspace.nodes.find((n) => n.id === fileId && n.kind === 'file');
+    if (!file) return;
+    const lang = file.language ?? detectLanguageFromName(file.name);
+    setWorkspace((prev) => ({
+      ...prev,
+      activeTabId: fileId,
+      openTabIds: prev.openTabIds.includes(fileId) ? prev.openTabIds : [...prev.openTabIds, fileId],
+    }));
+    setLanguage(lang);
+    setProgramTitle(file.name);
+    setCode(file.content ?? '');
+    setStepIdx(0);
+    setIsPlaying(false);
+    setLeftOpen(false);
+  };
+
+  const handleUpdateCode = (next: string) => {
+    setCode(next);
+    setWorkspace((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => (n.id === prev.activeTabId ? { ...n, content: next } : n)),
+      dirtyIds: prev.dirtyIds.includes(prev.activeTabId)
+        ? prev.dirtyIds
+        : [...prev.dirtyIds, prev.activeTabId],
+    }));
+  };
+
+  const handleCreateFile = (rawName: string, parentId: string | null) => {
+    const name = rawName.includes('.') ? rawName : `${rawName}${extForLanguage(language)}`;
+    const lang = detectLanguageFromName(name);
+    const id = uid('file');
+    const content = starterCodeForLanguage(lang);
+    const newNode: VfsNode = { id, name, kind: 'file', parentId, language: lang, content };
+    setWorkspace((prev) => ({
+      ...prev,
+      nodes: [...prev.nodes, newNode],
+      openTabIds: [...prev.openTabIds, id],
+      activeTabId: id,
+    }));
+    setLanguage(lang);
+    setProgramTitle(name);
+    setCode(content);
+    setStepIdx(0);
+    setIsPlaying(false);
+  };
+
+  const handleNewTab = () => {
+    const ext = extForLanguage(language);
+    let idx = 2;
+    const existing = new Set(workspace.nodes.map((n) => n.name.toLowerCase()));
+    while (existing.has(`file${idx}${ext}`)) idx++;
+    handleCreateFile(`file${idx}${ext}`, workspace.selectedFolderId);
+  };
+
+  const handleCloseTab = (tabId: string) => {
+    setWorkspace((prev) => {
+      if (prev.openTabIds.length <= 1) return prev;
+      const nextTabs = prev.openTabIds.filter((id) => id !== tabId);
+      const nextActive = prev.activeTabId === tabId ? nextTabs[nextTabs.length - 1] : prev.activeTabId;
+      const file = prev.nodes.find((n) => n.id === nextActive);
+      if (file && prev.activeTabId === tabId) {
+        setLanguage(file.language ?? detectLanguageFromName(file.name));
+        setProgramTitle(file.name);
+        setCode(file.content ?? '');
+      }
+      return {
+        ...prev,
+        openTabIds: nextTabs,
+        activeTabId: nextActive,
+        dirtyIds: prev.dirtyIds.filter((id) => id !== tabId),
+      };
+    });
+  };
+
+  const handleCreateFolder = (name: string, parentId: string | null) => {
+    const id = uid('dir');
+    const newFolder: VfsNode = { id, name, kind: 'folder', parentId, expanded: true };
+    setWorkspace((prev) => ({
+      ...prev,
+      nodes: [...prev.nodes, newFolder],
+      selectedFolderId: id,
+    }));
+  };
+
+  const handleToggleFolder = (folderId: string) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => (n.id === folderId ? { ...n, expanded: !n.expanded } : n)),
+    }));
+  };
+
+  const handleRenameNode = (id: string, newName: string) => {
+    setWorkspace((prev) => {
+      const updated = prev.nodes.map((n) => {
+        if (n.id !== id) return n;
+        if (n.kind === 'file') {
+          const lang = detectLanguageFromName(newName);
+          if (id === prev.activeTabId) {
+            setLanguage(lang);
+            setProgramTitle(newName);
+          }
+          return { ...n, name: newName, language: lang };
+        }
+        return { ...n, name: newName };
+      });
+      return { ...prev, nodes: updated };
+    });
+  };
+
+  const handleDeleteNode = (id: string) => {
+    setWorkspace((prev) => {
+      const removeIds = getDescendantIds(prev.nodes, id);
+      const remaining = prev.nodes.filter((n) => !removeIds.has(n.id));
+      const remainingFiles = remaining.filter((n) => n.kind === 'file');
+      if (remainingFiles.length === 0) {
+        const fallbackId = uid('file');
+        const fallback: VfsNode = {
+          id: fallbackId,
+          name: 'main.c',
+          kind: 'file',
+          parentId: null,
+          language: 'c',
+          content: starterCodeForLanguage('c'),
+        };
+        setLanguage('c');
+        setProgramTitle('main.c');
+        setCode(fallback.content ?? '');
+        return {
+          nodes: [fallback],
+          openTabIds: [fallbackId],
+          activeTabId: fallbackId,
+          selectedFolderId: null,
+          dirtyIds: [],
+        };
+      }
+      const nextTabs = prev.openTabIds.filter((tid) => !removeIds.has(tid));
+      const finalTabs = nextTabs.length > 0 ? nextTabs : [remainingFiles[0].id];
+      const nextActive = removeIds.has(prev.activeTabId) ? finalTabs[0] : prev.activeTabId;
+      const nextFile = remaining.find((n) => n.id === nextActive);
+      if (nextFile && removeIds.has(prev.activeTabId)) {
+        setLanguage(nextFile.language ?? detectLanguageFromName(nextFile.name));
+        setProgramTitle(nextFile.name);
+        setCode(nextFile.content ?? '');
+      }
+      return {
+        ...prev,
+        nodes: remaining,
+        openTabIds: finalTabs,
+        activeTabId: nextActive,
+        selectedFolderId: removeIds.has(prev.selectedFolderId ?? '') ? null : prev.selectedFolderId,
+        dirtyIds: prev.dirtyIds.filter((did) => !removeIds.has(did)),
+      };
+    });
   };
 
   // Save current file to disk & execute interactively inside the live OS bash terminal!
@@ -361,42 +580,6 @@ export const App: React.FC = () => {
     if (s.rightTab) setInsightTab(s.rightTab);
   };
 
-  const handleQuestionSubmit = async (overrideQuery?: string) => {
-    const q = (overrideQuery ?? query).trim();
-    if (!q) return;
-    setBusy(true);
-    setNotice(null);
-    const gen = await resolveQuestionToC(q, settings.ai);
-    setActiveTier(gen.tier);
-    setActiveTierLabel(gen.tierLabel.replace(' • ', ' · '));
-    if (gen.error) { setNotice(gen.error); setBusy(false); return; }
-    if (gen.warning) { setNotice(gen.warning); setBusy(false); return; }
-    const codeForLang = language !== 'c' && gen.problemId ? getSampleCode(gen.problemId, language) : gen.code;
-    setProgramTitle(gen.title);
-    setCode(codeForLang);
-    setActiveProblemId(gen.problemId);
-    setTeachingSummary(gen.teachingSummary);
-    setComparePairId(gen.comparePairId);
-    setLeftOpen(false);
-    await runSimulation(codeForLang, gen.stdin, language);
-  };
-
-  const handleSelectPreset = async (id: string) => {
-    const prob = findProblemById(id);
-    if (!prob) return;
-    const codeForLang = language === 'c' ? prob.code : getSampleCode(prob.id, language);
-    setQuery(prob.promptExamples[0]);
-    setProgramTitle(prob.title);
-    setActiveTier('tier1-bank');
-    setActiveTierLabel('Tier 1 · Offline');
-    setActiveProblemId(prob.id);
-    setTeachingSummary(prob.teachingSummary);
-    setComparePairId(prob.comparePairId);
-    setCode(codeForLang);
-    setLeftOpen(false);
-    await runSimulation(codeForLang, prob.defaultStdin, language);
-  };
-
   const openComparison = (a = 'fibonacci-iterative', b = 'fibonacci-recursive') => {
     setIsPlaying(false);
     setLeftOpen(false);
@@ -469,17 +652,28 @@ export const App: React.FC = () => {
   const visiblePanels: PanelId[] = terminalOpen ? ['code', 'flowchart', 'terminal'] : ['code', 'flowchart'];
   const panelsIn = (z: DockZone) => visiblePanels.filter((p) => layout.zones[p] === z);
 
+  const openEditorTabs: EditorTab[] = workspace.openTabIds
+    .map((id) => workspace.nodes.find((n) => n.id === id && n.kind === 'file'))
+    .filter((n): n is VfsNode => !!n)
+    .map((n) => ({
+      id: n.id,
+      name: n.name,
+      language: n.language ?? detectLanguageFromName(n.name),
+      dirty: workspace.dirtyIds.includes(n.id),
+    }));
+
   const renderPanelContent = (pid: PanelId) => {
     if (pid === 'code') {
       return (
         <CodePane
           language={language}
           code={code}
-          onChange={(next) => {
-            setCode(next);
-            setActiveTier('tier3-direct');
-            setActiveTierLabel(`Tier 3 · Direct ${language.toUpperCase()}`);
-          }}
+          tabs={openEditorTabs}
+          activeTabId={workspace.activeTabId}
+          onSelectTab={openFileInTab}
+          onCloseTab={handleCloseTab}
+          onNewTab={handleNewTab}
+          onChange={handleUpdateCode}
           onRun={(override) => runSimulation(override ?? code, undefined, language, true)}
           onSave={() => setSaveOpen(true)}
           onRunInTerminal={handleRunInTerminal}
@@ -784,35 +978,38 @@ export const App: React.FC = () => {
         <div className="drawer-scrim" onClick={() => { setLeftOpen(false); setRightOpen(false); }} />
       )}
 
-      {/* Left Satin-Ribbon Drawer */}
+      {/* Left Satin-Ribbon Drawer — VS Code-style File Explorer */}
       <aside className={`ribbon-drawer left ${leftOpen ? 'open' : ''}`}>
         <div className="drawer-inner">
           <div className="drawer-head">
-            <div className="drawer-head-title"><Icon name="apps" size={18} filled /><span>Menu</span></div>
+            <div className="drawer-head-title"><Icon name="folder_open" size={18} filled /><span>Explorer</span></div>
             <button type="button" className="clay-icon-btn xs" onClick={() => setLeftOpen(false)}><Icon name="close" size={16} /></button>
           </div>
           <div className="drawer-scroll">
-            <QuestionBar
-              query={query}
-              onQueryChange={setQuery}
-              onSubmit={handleQuestionSubmit}
-              onSelectPreset={handleSelectPreset}
-              activeTier={activeTier}
-              activeTierLabel={activeTierLabel}
-              busy={busy}
-              activeProblemId={activeProblemId}
+            <FileExplorer
+              nodes={workspace.nodes}
+              activeFileId={workspace.activeTabId}
+              selectedFolderId={workspace.selectedFolderId}
+              dirtyIds={workspace.dirtyIds}
+              onSelectFile={openFileInTab}
+              onSelectFolder={(fid) => setWorkspace((prev) => ({ ...prev, selectedFolderId: fid }))}
+              onToggleFolder={handleToggleFolder}
+              onCreateFile={handleCreateFile}
+              onCreateFolder={handleCreateFolder}
+              onRenameNode={handleRenameNode}
+              onDeleteNode={handleDeleteNode}
             />
             <div className="drawer-divider" />
             <div className="drawer-footer-actions">
-              <button type="button" className="clay-btn primary full" onClick={() => openComparison(activeProblemId?.includes('factorial') ? 'factorial' : 'fibonacci-iterative', activeProblemId?.includes('factorial') ? 'factorial-recursive' : 'fibonacci-recursive')}>
-                <Icon name="compare_arrows" size={17} /><span>Compare Iterative vs Recursive</span>
+              <button type="button" className="clay-btn full" onClick={() => { setLeftOpen(false); setSetupOpen(true); }}>
+                <Icon name="download" size={16} /><span>Desktop App &amp; Setup</span>
               </button>
               <button type="button" className="clay-btn full" onClick={() => { setLeftOpen(false); setSettingsOpen(true); }}>
                 <Icon name="settings" size={17} /><span>Settings &amp; AI Key</span>
               </button>
               <div className={`runtime-chip ${trace?.backend === 'gcc' || trace?.backend === 'native' ? 'gcc' : 'builtin'}`}>
                 <Icon name={trace?.backend === 'gcc' || trace?.backend === 'native' ? 'verified' : 'offline_bolt'} size={14} filled />
-                <span>{trace?.backendLabel || `${language.toUpperCase()} Offline Engine`}</span>
+                <span>{trace?.backendLabel || `${language.toUpperCase()} Live Engine`}</span>
               </div>
             </div>
           </div>
@@ -841,9 +1038,7 @@ export const App: React.FC = () => {
               <ComplexityPane
                 report={trace.complexity}
                 activeStep={activeStep}
-                comparePairId={comparePairId}
-                onCompare={() => openComparison(activeProblemId?.includes('factorial') ? 'factorial' : 'fibonacci-iterative', activeProblemId?.includes('factorial') ? 'factorial-recursive' : 'fibonacci-recursive')}
-                teachingSummary={teachingSummary}
+                onCompare={() => openComparison('fibonacci-iterative', 'fibonacci-recursive')}
               />
             )}
           </div>

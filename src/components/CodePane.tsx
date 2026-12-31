@@ -9,9 +9,21 @@ import { getLanguageSpec } from '../languages/registry';
 import { Diagnostic, LanguageId, TraceStep } from '../types';
 import { Icon } from './Icon';
 
+export interface EditorTab {
+  id: string;
+  name: string;
+  language: LanguageId;
+  dirty?: boolean;
+}
+
 interface CodePaneProps {
   language: LanguageId;
   code: string;
+  tabs?: EditorTab[];
+  activeTabId?: string;
+  onSelectTab?: (id: string) => void;
+  onCloseTab?: (id: string) => void;
+  onNewTab?: () => void;
   onChange: (code: string) => void;
   onRun: (overrideCode?: string) => void;
   onSave?: () => void;
@@ -31,6 +43,15 @@ const OPEN_PAIRS: Record<string, string> = {
 };
 const CLOSE_CHARS = new Set([')', '}', ']', '"', "'"]);
 const INDENT = '    ';
+
+function tabDotColor(name: string): string {
+  const l = name.toLowerCase();
+  if (l.endsWith('.py')) return '#eab308';
+  if (l.endsWith('.js') || l.endsWith('.mjs') || l.endsWith('.ts')) return '#f59e0b';
+  if (l.endsWith('.java')) return '#ef4444';
+  if (l.endsWith('.cpp') || l.endsWith('.cc') || l.endsWith('.hpp')) return '#6366f1';
+  return '#3b82f6';
+}
 
 function highlightLine(line: string, language: LanguageId): React.ReactNode[] {
   const spec = getLanguageSpec(language);
@@ -77,17 +98,20 @@ function highlightLine(line: string, language: LanguageId): React.ReactNode[] {
 export const CodePane: React.FC<CodePaneProps> = ({
   language,
   code,
+  tabs = [],
+  activeTabId,
+  onSelectTab,
+  onCloseTab,
+  onNewTab,
   onChange,
   onRun,
   onSave,
   onRunInTerminal,
   activeStep,
   diagnostics,
-  savedFilePath,
   compact = false,
 }) => {
   const spec = getLanguageSpec(language);
-  const [editing, setEditing] = useState(false);
   const [justFormatted, setJustFormatted] = useState(false);
   const [cursorLine, setCursorLine] = useState(1);
 
@@ -95,19 +119,12 @@ export const CodePane: React.FC<CodePaneProps> = ({
   const highlightRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const lines = useMemo(() => code.split('\n'), [code]);
-  const lineRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   const diagByLine = useMemo(() => {
     const map: Record<number, Diagnostic[]> = {};
     for (const d of diagnostics) (map[d.line] ||= []).push(d);
     return map;
   }, [diagnostics]);
-
-  React.useEffect(() => {
-    if (!editing && activeStep?.line && lineRefs.current[activeStep.line]) {
-      lineRefs.current[activeStep.line]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    }
-  }, [activeStep?.line, activeStep?.stepIndex, editing]);
 
   const syncScroll = () => {
     const ta = textareaRef.current;
@@ -309,19 +326,63 @@ export const CodePane: React.FC<CodePaneProps> = ({
     }
   };
 
-  const fileLabel = savedFilePath ? savedFilePath.split(/[\\/]/).pop() : spec.label;
-
   return (
     <section className={`pane code-pane ${compact ? 'compact' : ''}`}>
-      <div className="pane-header">
-        <div className="pane-title">
-          <Icon name="code" size={15} />
-          <span>{fileLabel}</span>
-          <span className="pill subtle">
-            {editing ? `Ln ${cursorLine}` : activeStep ? `L${activeStep.line}` : spec.ext}
-          </span>
+      {/* VS Code-style Multi-Tab Header + Actions */}
+      <div className="pane-header editor-tab-bar">
+        <div className="editor-tabs" role="tablist" aria-label="Open files">
+          {tabs.length > 0 ? (
+            tabs.map((tab) => {
+              const active = tab.id === activeTabId;
+              return (
+                <div
+                  key={tab.id}
+                  role="tab"
+                  aria-selected={active}
+                  className={`editor-tab ${active ? 'active' : ''}`}
+                  onClick={() => onSelectTab?.(tab.id)}
+                  title={tab.name}
+                >
+                  <span className="fe-dot" style={{ background: tabDotColor(tab.name) }} />
+                  <span className="editor-tab-name">{tab.name}</span>
+                  {tab.dirty && <span className="editor-tab-dirty" aria-label="Unsaved">●</span>}
+                  {onCloseTab && tabs.length > 1 && (
+                    <button
+                      type="button"
+                      className="editor-tab-close"
+                      aria-label={`Close ${tab.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseTab(tab.id);
+                      }}
+                    >
+                      <Icon name="close" size={12} />
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          ) : (
+            <div className="pane-title">
+              <Icon name="code" size={15} />
+              <span>{spec.label}</span>
+            </div>
+          )}
+          {onNewTab && (
+            <button
+              type="button"
+              className="editor-tab-add"
+              onClick={onNewTab}
+              title="New file tab"
+              aria-label="New file tab"
+            >
+              <Icon name="add" size={15} />
+            </button>
+          )}
         </div>
+
         <div className="pane-actions">
+          <span className="pill subtle editor-ln-pill">Ln {cursorLine}</span>
           <button
             type="button"
             className={`clay-btn xs ${justFormatted ? 'active' : ''}`}
@@ -332,34 +393,20 @@ export const CodePane: React.FC<CodePaneProps> = ({
             <span className="btn-txt">{justFormatted ? 'Done' : 'Format'}</span>
           </button>
           {onSave && (
-            <button type="button" className="clay-icon-btn xs" onClick={onSave} title="Save file to disk (Ctrl+S)">
+            <button type="button" className="clay-icon-btn xs" onClick={onSave} title="Save file (Ctrl+S)">
               <Icon name="save" size={14} />
             </button>
           )}
           {onRunInTerminal && (
-            <button type="button" className="clay-icon-btn xs" onClick={onRunInTerminal} title="Save & run interactively in OS Terminal">
+            <button type="button" className="clay-icon-btn xs" onClick={onRunInTerminal} title="Run interactively in terminal">
               <Icon name="terminal" size={14} />
             </button>
           )}
           <button
             type="button"
-            className={`clay-btn xs ${editing ? 'active' : ''}`}
-            onClick={() => setEditing((v) => !v)}
-            title={editing ? 'Switch to trace view' : 'Edit code'}
-          >
-            <Icon name={editing ? 'visibility' : 'edit'} size={13} />
-            <span className="btn-txt">{editing ? 'Trace' : 'Edit'}</span>
-          </button>
-          <button
-            type="button"
             className="clay-btn xs primary"
-            onClick={() => {
-              const formatted = formatCode(code, language);
-              onChange(formatted);
-              setEditing(false);
-              onRun(formatted);
-            }}
-            title="Visualize flowchart & trace"
+            onClick={() => onRun(code)}
+            title="Run program & trace step by step"
           >
             <Icon name="play_arrow" size={14} filled />
             <span className="btn-txt">Run</span>
@@ -367,86 +414,63 @@ export const CodePane: React.FC<CodePaneProps> = ({
         </div>
       </div>
 
-      {editing ? (
-        <div className="editor-wrap">
-          <div className="vscode-editor">
-            <div ref={gutterRef} className="editor-gutter" aria-hidden="true">
-              {lines.map((_, idx) => {
+      {/* Always-live VS Code syntax-colored editor (no Edit button needed!) */}
+      <div className="editor-wrap">
+        <div className="vscode-editor">
+          <div ref={gutterRef} className="editor-gutter" aria-hidden="true">
+            {lines.map((_, idx) => {
+              const ln = idx + 1;
+              const isCur = ln === cursorLine;
+              const isExec = activeStep?.line === ln;
+              const hasErr = (diagByLine[ln] ?? []).some((d) => d.severity === 'error');
+              return (
+                <div
+                  key={ln}
+                  className={`editor-gline ${isCur ? 'current' : ''} ${isExec ? 'exec' : ''} ${hasErr ? 'err' : ''}`}
+                >
+                  {isExec ? '▸' : ln}
+                </div>
+              );
+            })}
+          </div>
+          <div className="editor-code-area">
+            <pre ref={highlightRef} className="editor-highlight-layer" aria-hidden="true">
+              {lines.map((line, idx) => {
                 const ln = idx + 1;
-                const isCur = ln === cursorLine;
+                const isExec = activeStep?.line === ln;
                 const hasErr = (diagByLine[ln] ?? []).some((d) => d.severity === 'error');
                 return (
-                  <div key={ln} className={`editor-gline ${isCur ? 'current' : ''} ${hasErr ? 'err' : ''}`}>
-                    {ln}
+                  <div
+                    key={ln}
+                    className={`editor-hline ${ln === cursorLine ? 'current' : ''} ${isExec ? 'exec' : ''} ${hasErr ? 'has-error' : ''}`}
+                  >
+                    {line.length > 0 ? highlightLine(line, language) : ' '}
                   </div>
                 );
               })}
-            </div>
-            <div className="editor-code-area">
-              <pre ref={highlightRef} className="editor-highlight-layer" aria-hidden="true">
-                {lines.map((line, idx) => {
-                  const ln = idx + 1;
-                  return (
-                    <div key={ln} className={`editor-hline ${ln === cursorLine ? 'current' : ''}`}>
-                      {line.length > 0 ? highlightLine(line, language) : ' '}
-                    </div>
-                  );
-                })}
-              </pre>
-              <textarea
-                ref={textareaRef}
-                className="editor-overlay-textarea"
-                value={code}
-                onChange={(e) => {
-                  onChange(e.target.value);
-                  updateCursorLine(e.target.value, e.target.selectionStart);
-                }}
-                onKeyDown={handleKeyDown}
-                onKeyUp={(e) => updateCursorLine(e.currentTarget.value, e.currentTarget.selectionStart)}
-                onPaste={handlePaste}
-                onScroll={syncScroll}
-                onClick={(e) => updateCursorLine(e.currentTarget.value, e.currentTarget.selectionStart)}
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-                wrap="off"
-                placeholder={`Write ${spec.label} code…`}
-              />
-            </div>
+            </pre>
+            <textarea
+              ref={textareaRef}
+              className="editor-overlay-textarea"
+              value={code}
+              onChange={(e) => {
+                onChange(e.target.value);
+                updateCursorLine(e.target.value, e.target.selectionStart);
+              }}
+              onKeyDown={handleKeyDown}
+              onKeyUp={(e) => updateCursorLine(e.currentTarget.value, e.currentTarget.selectionStart)}
+              onPaste={handlePaste}
+              onScroll={syncScroll}
+              onClick={(e) => updateCursorLine(e.currentTarget.value, e.currentTarget.selectionStart)}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              wrap="off"
+              placeholder={`Start typing ${spec.label} code — the flowchart builds automatically as you type…`}
+            />
           </div>
         </div>
-      ) : (
-        <div className="code-viewer" role="region" aria-label={`${spec.label} source trace`}>
-          {lines.map((line, idx) => {
-            const lineNum = idx + 1;
-            const isActive = activeStep?.line === lineNum;
-            const lineDiags = diagByLine[lineNum] ?? [];
-            const hasError = lineDiags.some((d) => d.severity === 'error');
-            const hasWarn = !hasError && lineDiags.some((d) => d.severity === 'warning');
-            return (
-              <div
-                key={lineNum}
-                ref={(el) => {
-                  lineRefs.current[lineNum] = el;
-                }}
-                className={`code-line ${isActive ? 'active' : ''} ${hasError ? 'has-error' : hasWarn ? 'has-warn' : ''}`}
-              >
-                <span className="line-gutter">
-                  {isActive ? <Icon name="chevron_right" size={14} className="exec-arrow" /> : lineNum}
-                </span>
-                <span className="line-text">
-                  {line.length > 0 ? highlightLine(line, language) : ' '}
-                </span>
-                {isActive && activeStep?.expressionEval && (
-                  <span className="inline-eval" title={activeStep.expressionEval}>
-                    {activeStep.expressionEval}
-                  </span>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      </div>
 
       {diagnostics.length > 0 && (
         <div className="diag-strip">

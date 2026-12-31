@@ -1,6 +1,7 @@
 import { Diagnostic, LanguageId, TraceResult } from '../types';
 import { buildAllCFGs } from './cfg';
 import { analyzeComplexity } from './complexity';
+import { buildFallbackCFGs, buildFallbackSteps } from './fallbackCfg';
 import { callGCCBridge, normalizeGCCSteps } from './gccClient';
 import { isTauriNative, nativeRunCode } from '../native/tauriBridge';
 import { interpretC } from './interpreter';
@@ -14,6 +15,45 @@ export interface TraceOptions {
   preferGCC?: boolean;
   bridgeUrl?: string;
   maxSteps?: number;
+}
+
+export interface RealtimePreview {
+  flowgraphs: TraceResult['flowgraphs'];
+  mainFlowgraph: TraceResult['mainFlowgraph'];
+  diagnostics: Diagnostic[];
+}
+
+/**
+ * Fast synchronous AST + CFG builder used while typing so the flowchart
+ * builds in realtime without executing the program or touching the terminal.
+ */
+export function buildRealtimePreview(code: string, language: LanguageId = 'c'): RealtimePreview {
+  const adaptedCode = adaptToC(language, code);
+  const parsed = parseC(adaptedCode);
+  const diagnostics: Diagnostic[] = parsed.errors.slice(0, 5).map((e) => ({
+    line: e.line,
+    severity: 'error',
+    message: e.message,
+    source: 'parser',
+  }));
+  const rawCfg = parsed.program
+    ? buildAllCFGs(parsed.program, language)
+    : { flowgraphs: {}, lineToNode: {} };
+  const hasRealCfg =
+    parsed.errors.length === 0 &&
+    Object.keys(rawCfg.flowgraphs).length > 0 &&
+    Object.values(rawCfg.flowgraphs).some((fg) => fg.nodes.length > 2);
+  const cfg = hasRealCfg ? rawCfg : buildFallbackCFGs(code, language);
+  const mainFlowgraph =
+    cfg.flowgraphs['main'] ??
+    Object.values(cfg.flowgraphs)[0] ?? {
+      funcName: 'main',
+      nodes: [],
+      edges: [],
+      width: 300,
+      height: 180,
+    };
+  return { flowgraphs: cfg.flowgraphs, mainFlowgraph, diagnostics };
 }
 
 export async function traceC(code: string, options: TraceOptions = {}): Promise<TraceResult> {
@@ -35,9 +75,14 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
     source: 'parser',
   }));
 
-  const cfg = parsed.program
+  const rawCfg = parsed.program
     ? buildAllCFGs(parsed.program, language)
     : { flowgraphs: {}, lineToNode: {} };
+  const hasFullCfg =
+    parsed.errors.length === 0 &&
+    Object.keys(rawCfg.flowgraphs).length > 0 &&
+    Object.values(rawCfg.flowgraphs).some((fg) => fg.nodes.length > 2);
+  const cfg = hasFullCfg ? rawCfg : buildFallbackCFGs(code, language);
   const mainFlowgraph =
     cfg.flowgraphs['main'] ??
     Object.values(cfg.flowgraphs)[0] ?? {
@@ -81,12 +126,16 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
   if (isTauriNative() && preferGCC) {
     const nat = await nativeRunCode(code, language, stdin);
     if (nat) {
+      let steps = localRun.ok ? localRun.steps : [];
+      if (nat.ok && steps.length === 0) {
+        steps = buildFallbackSteps(code, language, cfg.flowgraphs, nat.stdout, nat.exitCode);
+      }
       return {
         ok: nat.ok,
         backend: language === 'c' ? 'gcc' : 'native',
         backendLabel: nat.runtimeLabel,
         code,
-        steps: localRun.ok ? localRun.steps : [],
+        steps,
         flowgraphs: cfg.flowgraphs,
         mainFlowgraph,
         stdout: nat.stdout,
@@ -130,6 +179,9 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
         let steps = localRun.steps;
         if ((!localRun.ok || localRun.steps.length === 0) && bridgeRes.rawSteps && bridgeRes.rawSteps.length > 0) {
           steps = normalizeGCCSteps(bridgeRes.rawSteps, codeLines, cfg.lineToNode, bridgeRes.stdout ?? '');
+        }
+        if (steps.length === 0) {
+          steps = buildFallbackSteps(code, language, cfg.flowgraphs, bridgeRes.stdout ?? '', bridgeRes.exitCode ?? 0);
         }
         return {
           ok: true,
