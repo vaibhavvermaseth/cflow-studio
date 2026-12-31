@@ -1,7 +1,7 @@
 {
   "name": "cflow-studio",
   "private": true,
-  "version": "0.5.4",
+  "version": "0.5.5",
   "type": "module",
   "description": "C-first step-by-step code-to-flowchart simulator, live memory visualizer, and Big-O complexity tutor for Desktop and Android.",
   "scripts": {
@@ -16,9 +16,12 @@
     "@monaco-editor/react": "^4.7.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "elkjs": "^0.12.2",
     "monaco-editor": "^0.58.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.20.8",
     "ws": "^8.23.4"
   },
   "devDependencies": {

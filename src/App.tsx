@@ -15,6 +15,7 @@ import { TerminalDrawer, TerminalHandle } from './components/TerminalDrawer';
 import { ThemeToggle } from './components/ThemeToggle';
 import { TUTORIAL_STEPS, TutorialOverlay } from './components/TutorialOverlay';
 import { buildRealtimePreview, traceC } from './engine';
+import { buildTreeSitterCFGs } from './engine/treeSitterCfg';
 import { checkGCCBridge } from './engine/gccClient';
 import { isTauriNative, nativeSaveRunFile } from './native/tauriBridge';
 import { explainStepWithAI, normalizeAISettings } from './generator/aiClient';
@@ -278,7 +279,10 @@ export const App: React.FC = () => {
   );
 
   // Build initial flowchart immediately and update LIVE on every edit (no Run button needed!)
+  // Uses synchronous preview for 0ms response, then upgrades cleanly to 100% offline
+  // Tree-sitter AST -> CFG -> ELK.js ORTHOGONAL layout (works for ALL 5 languages + complex code!).
   useEffect(() => {
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       const preview = buildRealtimePreview(code, language);
       setTrace((prev) => {
@@ -323,8 +327,30 @@ export const App: React.FC = () => {
           diagnostics: preview.diagnostics,
         };
       });
+
+      const looksAdvancedC =
+        language === 'c' &&
+        (/\btypedef\s+struct\b/.test(code) || /\(\s*\*\s*[A-Za-z_]\w*\s*\)\s*\(/.test(code));
+      const useTreeSitter = language !== 'c' || looksAdvancedC || preview.diagnostics.length > 0;
+      if (useTreeSitter && code.trim()) {
+        buildTreeSitterCFGs(code, language)
+          .then((tsCfg) => {
+            if (cancelled || Object.keys(tsCfg.flowgraphs).length === 0) return;
+            const mainFg =
+              tsCfg.flowgraphs['main'] ?? Object.values(tsCfg.flowgraphs)[0];
+            setTrace((prev) =>
+              prev && prev.code === code
+                ? { ...prev, flowgraphs: tsCfg.flowgraphs, mainFlowgraph: mainFg }
+                : prev
+            );
+          })
+          .catch(() => {});
+      }
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [code, language]);
 
   const handleLanguageChange = async (nextLang: LanguageId) => {

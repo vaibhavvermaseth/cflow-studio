@@ -9,6 +9,7 @@ import { runJsInSandbox } from './jsSandbox';
 import { adaptToC } from './multiEngine';
 import { parseC } from './parser';
 import { runPythonInPyodide } from './pyodideRunner';
+import { buildTreeSitterCFGs } from './treeSitterCfg';
 
 export interface TraceOptions {
   language?: LanguageId;
@@ -96,10 +97,24 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
     ? buildAllCFGs(parsed.program, language)
     : { flowgraphs: {}, lineToNode: {} };
   const hasFullCfg =
+    language === 'c' &&
+    !looksAdvancedC &&
     parsed.errors.length === 0 &&
     Object.keys(rawCfg.flowgraphs).length > 0 &&
     Object.values(rawCfg.flowgraphs).some((fg) => fg.nodes.length > 2);
-  const cfg = hasFullCfg ? rawCfg : buildFallbackCFGs(code, language);
+
+  // Use 100% offline Tree-sitter AST -> CFG -> ELK ORTHOGONAL layout for Python/C++/Java/JS/advanced C
+  let cfg = hasFullCfg ? rawCfg : buildFallbackCFGs(code, language);
+  if (!hasFullCfg && typeof window !== 'undefined') {
+    try {
+      const tsCfg = await buildTreeSitterCFGs(code, language);
+      if (Object.keys(tsCfg.flowgraphs).length > 0) {
+        cfg = tsCfg;
+      }
+    } catch {
+      // Keep synchronous fallbackCfg cleanly if WASM fails to load
+    }
+  }
   const mainFlowgraph =
     cfg.flowgraphs['main'] ??
     Object.values(cfg.flowgraphs)[0] ?? {
@@ -202,7 +217,7 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
         const codeLines = code.split('\n');
         let steps = localRun.steps;
         // Prefer REAL native runtime steps (GDB MI2 / Python sys.settrace / JS inspector) whenever returned!
-        if (bridgeRes.rawSteps && bridgeRes.rawSteps.length > 0 && (!localRun.ok || !hasFullCfg || language === 'python' || language === 'javascript')) {
+        if (bridgeRes.rawSteps && bridgeRes.rawSteps.length > 0 && (!localRun.ok || !hasFullCfg)) {
           steps = normalizeGCCSteps(
             bridgeRes.rawSteps,
             codeLines,
