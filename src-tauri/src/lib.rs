@@ -104,8 +104,31 @@ struct NativeRunResult {
     duration_ms: u64,
 }
 
+fn clear_appimage_env(cmd: &mut Command) {
+    if std::env::var_os("APPDIR").is_some() {
+        for key in [
+            "PYTHONHOME",
+            "PYTHONPATH",
+            "PYTHONDONTWRITEBYTECODE",
+            "LD_LIBRARY_PATH",
+            "APPDIR",
+            "APPIMAGE",
+            "GIO_MODULE_DIR",
+            "GI_TYPELIB_PATH",
+            "GDK_PIXBUF_MODULE_FILE",
+            "GTK_PATH",
+            "QT_PLUGIN_PATH",
+            "GST_PLUGIN_SYSTEM_PATH",
+            "GST_PLUGIN_SYSTEM_PATH_1_0",
+        ] {
+            cmd.env_remove(key);
+        }
+    }
+}
+
 fn silent_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
+    clear_appimage_env(&mut cmd);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
@@ -836,6 +859,25 @@ fn pty_spawn(
     if let Some(dir) = cwd {
         if !dir.trim().is_empty() && PathBuf::from(&dir).is_dir() {
             cmd.cwd(dir);
+        }
+    }
+    if std::env::var_os("APPDIR").is_some() {
+        for key in [
+            "PYTHONHOME",
+            "PYTHONPATH",
+            "PYTHONDONTWRITEBYTECODE",
+            "LD_LIBRARY_PATH",
+            "APPDIR",
+            "APPIMAGE",
+            "GIO_MODULE_DIR",
+            "GI_TYPELIB_PATH",
+            "GDK_PIXBUF_MODULE_FILE",
+            "GTK_PATH",
+            "QT_PLUGIN_PATH",
+            "GST_PLUGIN_SYSTEM_PATH",
+            "GST_PLUGIN_SYSTEM_PATH_1_0",
+        ] {
+            cmd.env_remove(key);
         }
     }
     cmd.env("TERM", "xterm-256color");
