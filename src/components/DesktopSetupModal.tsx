@@ -159,11 +159,35 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
             ))}
           </div>
 
+          {/* Best Option for Beginners: Native Desktop App (Zero Python / Node / PATH!) */}
+          <div className="setup-auto-card">
+            <div className="setup-auto-top">
+              <div className="setup-auto-title">
+                <span className="setup-auto-badge">EASIEST</span>
+                <strong>Download Native Desktop App (Tauri 2)</strong>
+              </div>
+              <a
+                href="https://github.com/vaibhavvermaseth/cflow-studio/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="clay-btn xs primary"
+              >
+                <Icon name="download" size={13} />
+                <span>Download .exe / .AppImage</span>
+              </a>
+            </div>
+            <p className="setup-hint">
+              Double-click installer for <b>Windows</b> (<code>.exe</code> / <code>.msi</code>) and{' '}
+              <b>Linux</b> (<code>.AppImage</code> / <code>.deb</code>). Includes a built-in native OS
+              terminal (<b>no Python, Node.js, or PATH setup needed!</b>) and runs real GCC/G++/Python/Node/Java.
+            </p>
+          </div>
+
           {/* Recommended: 1-Command Auto-Setup Script */}
           <div className="setup-auto-card">
             <div className="setup-auto-top">
               <div className="setup-auto-title">
-                <span className="setup-auto-badge">RECOMMENDED</span>
+                <span className="setup-auto-badge">SCRIPT</span>
                 <strong>One-Command Automatic Setup ({info.label})</strong>
               </div>
               <a

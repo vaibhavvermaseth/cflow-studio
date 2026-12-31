@@ -2,6 +2,14 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import {
+  isTauriNative,
+  nativePtyKill,
+  nativePtyResize,
+  nativePtySpawn,
+  nativePtyWrite,
+  tauriListen,
+} from '../native/tauriBridge';
 import { LanguageId } from '../types';
 import { Icon } from './Icon';
 
@@ -251,17 +259,49 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
     };
 
     let ws: WebSocket | null = null;
+    let usingTauriPty = false;
+    let unlistenOut: (() => void) | null = null;
+    let unlistenExit: (() => void) | null = null;
+
     const sendResize = () => {
       try {
         fitAddon.fit();
-        if (ws && ws.readyState === WebSocket.OPEN) {
+        if (usingTauriPty) {
+          nativePtyResize(id, term.cols, term.rows).catch(() => {});
+        } else if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
         }
       } catch {}
     };
 
-    // Only attempt WebSocket PTY when on localhost or explicit custom bridgeUrl
-    if (shouldAttemptOsWs(bridgeUrl)) {
+    // Priority 1: Native Tauri 2 ConPTY / PTY (zero Python, zero Node, instant PowerShell/Bash!)
+    if (isTauriNative()) {
+      onModeChange(id, 'connecting');
+      (async () => {
+        try {
+          unlistenOut = await tauriListen<{ id: number; data: string }>('pty-output', (p) => {
+            if (!disposed && p.id === id) term.write(p.data);
+          });
+          unlistenExit = await tauriListen<{ id: number }>('pty-exit', (p) => {
+            if (!disposed && p.id === id) {
+              term.writeln('\r\n\x1b[90m[Native terminal session closed]\x1b[0m');
+            }
+          });
+          fitAddon.fit();
+          await nativePtySpawn(id, term.cols || 80, term.rows || 24);
+          if (disposed) {
+            nativePtyKill(id).catch(() => {});
+            return;
+          }
+          usingTauriPty = true;
+          mode = 'os';
+          onModeChange(id, 'os');
+          sendResize();
+        } catch (err) {
+          printBrowserBanner(`Native PTY unavailable (${err instanceof Error ? err.message : String(err)}) — using Browser Mode.`);
+        }
+      })();
+    } else if (shouldAttemptOsWs(bridgeUrl)) {
       onModeChange(id, 'connecting');
       try {
         ws = new WebSocket(getWsUrl(bridgeUrl));
@@ -296,8 +336,12 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
     }
 
     term.onData((data) => {
-      if (mode === 'os' && ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(data);
+      if (mode === 'os') {
+        if (usingTauriPty) {
+          nativePtyWrite(id, data).catch(() => {});
+        } else if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(data);
+        }
         return;
       }
       if (mode !== 'browser') return;
@@ -343,13 +387,20 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
 
     registerHandlers(id, {
       send: (cmd: string) => {
-        if (mode === 'os' && ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(cmd + '\r');
-          term.focus();
-        } else {
-          term.writeln(`\r\n\x1b[90m$ ${cmd}\x1b[0m`);
-          execBrowserCommand(cmd);
+        if (mode === 'os') {
+          if (usingTauriPty) {
+            nativePtyWrite(id, cmd + '\r').catch(() => {});
+            term.focus();
+            return;
+          }
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(cmd + '\r');
+            term.focus();
+            return;
+          }
         }
+        term.writeln(`\r\n\x1b[90m$ ${cmd}\x1b[0m`);
+        execBrowserCommand(cmd);
       },
       write: (text: string) => {
         term.write(text);
@@ -368,6 +419,11 @@ const SingleXterm: React.FC<SingleXtermProps> = ({
     return () => {
       disposed = true;
       ro.disconnect();
+      try { unlistenOut?.(); } catch {}
+      try { unlistenExit?.(); } catch {}
+      if (usingTauriPty) {
+        nativePtyKill(id).catch(() => {});
+      }
       try { ws?.close(); } catch {}
       term.dispose();
     };

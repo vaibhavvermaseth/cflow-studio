@@ -1,0 +1,21 @@
+[package]
+name = "cflow-studio"
+version = "0.2.0"
+description = "Beginner-friendly native desktop code editor, real OS terminal, compiler runner, and animated flowchart visualizer."
+authors = ["vaibhavvermaseth"]
+edition = "2021"
+
+[lib]
+name = "cflow_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+portable-pty = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"

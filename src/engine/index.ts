@@ -2,6 +2,7 @@ import { Diagnostic, LanguageId, TraceResult } from '../types';
 import { buildAllCFGs } from './cfg';
 import { analyzeComplexity } from './complexity';
 import { callGCCBridge, normalizeGCCSteps } from './gccClient';
+import { isTauriNative, nativeRunCode } from '../native/tauriBridge';
 import { interpretC } from './interpreter';
 import { runJsInSandbox } from './jsSandbox';
 import { adaptToC } from './multiEngine';
@@ -75,6 +76,30 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
         summary: 'Fix syntax errors to analyze complexity.',
       };
 
+  // 1) Inside the Tauri 2 Native Desktop App, run REAL native compilers directly (GCC/G++/Python/Node/Java)
+  //    so even advanced systems C (Arena allocators, vtables, function pointers) runs with ZERO false errors!
+  if (isTauriNative() && preferGCC) {
+    const nat = await nativeRunCode(code, language, stdin);
+    if (nat) {
+      return {
+        ok: nat.ok,
+        backend: language === 'c' ? 'gcc' : 'native',
+        backendLabel: nat.runtimeLabel,
+        code,
+        steps: localRun.ok ? localRun.steps : [],
+        flowgraphs: cfg.flowgraphs,
+        mainFlowgraph,
+        stdout: nat.stdout,
+        exitCode: nat.exitCode,
+        diagnostics: nat.diagnostics,
+        complexity,
+        truncated: localRun.truncated,
+        durationMs: Math.round(performance.now() - startMs),
+        error: nat.ok ? undefined : (nat.diagnostics[0]?.message ?? nat.stderr ?? 'Execution failed'),
+      };
+    }
+  }
+
   // Run native Desktop toolchain when available (gcc, g++, python3, node, java)
   if (preferGCC) {
     const bridgeRes = await callGCCBridge(code, stdin, bridgeUrl, Math.min(maxSteps, 140), language);
@@ -131,6 +156,21 @@ export async function traceC(code: string, options: TraceOptions = {}): Promise<
       severity: 'error',
       message: localRun.error,
       source: 'runtime',
+    });
+  }
+
+  // Give beginners a clear, friendly hint instead of confusing cascading errors
+  // when running advanced systems C (typedef structs, function pointers, vtables) offline.
+  const looksAdvancedC =
+    language === 'c' &&
+    (/\btypedef\s+struct\b/.test(code) || /\(\s*\*\s*[A-Za-z_]\w*\s*\)\s*\(/.test(code));
+  if (looksAdvancedC && parsed.errors.length > 0) {
+    diagnostics.unshift({
+      line: parsed.errors[0]?.line ?? 1,
+      severity: 'warning',
+      message:
+        'This program uses advanced C (typedef struct / function pointers / vtables). Use the CFlow Studio Desktop App (Tauri) or local bridge with real GCC to compile & run it cleanly.',
+      source: 'parser',
     });
   }
 

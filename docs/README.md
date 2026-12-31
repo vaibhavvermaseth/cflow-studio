@@ -18,6 +18,8 @@ Welcome! This `docs/` folder explains **why CFlow Studio was built**, **what eve
    How the interface was refined away from generic templates, how the local terminal is secured, and how GitHub + Netlify hosting work.
 7. **[Chapter 7 — Cross-Platform Terminal, Windows Support & Large Code](./07-cross-platform-terminal-and-large-code.md)**  
    How Browser Mode auto-fallback, native Windows bridge support, the Python Setup Guide, the sandboxed JS Web Worker, and the upgraded offline compiler work.
+8. **[Chapter 8 — Native Desktop App (Tauri 2) & Real GCC](./08-native-desktop-app-tauri2.md)**  
+   How the native Windows & Linux desktop app replaces VS Code for beginners with built-in ConPTY/PTY terminals, real GCC/G++/Python/Node/Java compilation, and automated GitHub Releases CI.
 
 ## Word Document Copy
 
